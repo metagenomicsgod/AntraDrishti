@@ -1,0 +1,43 @@
+{
+  "shared": [
+    {"id": "validate_inputs", "tool": "gmp_input.py", "requires": [], "outputs": ["validated_samplesheet", "validation_report"]},
+    {"id": "raw_qc", "tool": "FastQC/SAMtools", "requires": ["validate_inputs"], "outputs": ["raw_qc_metrics"]},
+    {"id": "aggregate_qc", "tool": "MultiQC", "requires": ["raw_qc"], "outputs": ["multiqc_report"]}
+  ],
+  "branches": {
+    "generic_16s_short": [
+      {"id": "primer_trim", "tool": "Cutadapt", "requires": ["raw_qc"], "outputs": ["trimmed_reads"]},
+      {"id": "asv_inference", "tool": "QIIME2 q2-dada2 denoise-single/paired", "requires": ["primer_trim"], "outputs": ["asv_table", "representative_sequences", "dada2_stats"]},
+      {"id": "taxonomy_primary", "tool": "QIIME2 feature-classifier + SILVA", "requires": ["asv_inference"], "database": "silva_classifier", "outputs": ["silva_taxonomy"]},
+      {"id": "taxonomy_secondary", "tool": "QIIME2 feature-classifier + GTDB SSU/Greengenes2", "requires": ["asv_inference"], "database": "secondary_16s_classifiers", "outputs": ["secondary_taxonomy"]},
+      {"id": "taxonomy_consensus", "tool": "gmp taxonomy consensus", "requires": ["taxonomy_primary", "taxonomy_secondary"], "outputs": ["consensus_taxonomy", "taxonomy_conflicts"]},
+      {"id": "phylogeny", "tool": "MAFFT + FastTree", "requires": ["asv_inference"], "outputs": ["rooted_tree"]},
+      {"id": "predicted_function", "tool": "PICRUSt2 2.6.3 (PICRUSt2-SC)", "requires": ["asv_inference"], "outputs": ["ko_abundance", "ec_abundance", "metacyc_pathway_abundance", "metacyc_pathway_coverage", "weighted_nsti"]},
+      {"id": "amplicon_statistics", "tool": "AntraDrishti permutation statistics + optional ANCOMBC 2.12.0", "requires": ["taxonomy_consensus", "phylogeny"], "outputs": ["diversity", "differential_abundance"]}
+    ],
+    "generic_16s_long": [
+      {"id": "long_read_qc", "tool": "NanoPlot/pbtk", "requires": ["raw_qc"], "outputs": ["long_read_metrics"]},
+      {"id": "long_primer_trim", "tool": "Cutadapt", "requires": ["long_read_qc"], "outputs": ["trimmed_long_reads"]},
+      {"id": "full_length_16s", "tool": "QIIME2 DADA2 CCS or validated ONT classifier", "requires": ["long_primer_trim"], "database": "silva_full_length", "outputs": ["full_length_features", "taxonomy"]},
+      {"id": "amplicon_statistics", "tool": "planned long-read cohort statistics (not executable)", "requires": ["full_length_16s"], "outputs": ["diversity", "differential_abundance"]}
+    ],
+    "ion_16s_pool": [
+      {"id": "ion_pool_qc", "tool": "Torrent metrics + FastQC/SAMtools", "requires": ["raw_qc"], "outputs": ["pool_qc"]},
+      {"id": "ion_asv_inference", "tool": "QIIME2 q2-dada2 denoise-pyro", "requires": ["ion_pool_qc"], "outputs": ["ion_asv_table", "ion_sequences"]},
+      {"id": "ion_taxonomy", "tool": "SILVA + GTDB SSU + Greengenes2 consensus", "requires": ["ion_asv_inference"], "database": "ion_16s_classifiers", "outputs": ["ion_16s_taxonomy"]},
+      {"id": "ion_predicted_function", "tool": "PICRUSt2 2.6.3 (PICRUSt2-SC)", "requires": ["ion_asv_inference"], "outputs": ["ko_abundance", "ec_abundance", "metacyc_pathway_abundance", "metacyc_pathway_coverage", "weighted_nsti"]},
+      {"id": "ion_16s_statistics", "tool": "AntraDrishti permutation statistics + optional ANCOMBC 2.12.0", "requires": ["ion_taxonomy"], "outputs": ["ion_diversity", "ion_differential_abundance"]}
+    ],
+    "ion_target_species_pool": [
+      {"id": "ion_pool_qc", "tool": "Torrent metrics + FastQC/SAMtools", "requires": ["raw_qc"], "outputs": ["pool_qc"]},
+      {"id": "target_species_import", "tool": "Ion Reporter/Torrent Suite importer or minimap2 + SAMtools raw-read mapping", "requires": ["ion_pool_qc"], "database": "licensed_ion_target_species_reference", "outputs": ["target_alignment_bam", "target_raw_counts", "amplicon_normalized_abundance", "target_detection", "cross_reactivity_warnings"]},
+      {"id": "target_reference_function", "tool": "AntraDrishti detection-weighted reference functional potential", "requires": ["target_species_import"], "database": "versioned species-to-function annotations (eggNOG/KEGG/MetaCyc and/or AGORA2-derived)", "outputs": ["ko_potential", "ec_potential", "pathway_potential", "reaction_potential", "metabolite_potential", "species_contributions"]},
+      {"id": "target_species_statistics", "tool": "R targeted-panel models", "requires": ["target_species_import"], "outputs": ["target_species_comparisons"]}
+    ]
+  },
+  "final": [
+    {"id": "cohort_statistics", "tool": "AntraDrishti exploratory statistics; optional ANCOMBC 2.12.0 for eligible 16S counts", "requires_any": ["amplicon_statistics", "ion_16s_statistics", "target_species_statistics"], "outputs": ["cohort_results"]},
+    {"id": "diversity_dashboard", "tool": "AntraDrishti diversity viewer", "requires_any": ["asv_inference", "ion_asv_inference"], "outputs": ["alpha_diversity", "bray_curtis_pcoa", "jaccard_pcoa"]},
+    {"id": "final_report", "tool": "AntraDrishti Results Suite + MultiQC", "requires": ["aggregate_qc", "diversity_dashboard"], "outputs": ["gut_microbiome_report"]}
+  ]
+}

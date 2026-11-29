@@ -1,0 +1,2 @@
+sample_id,group,subject_id,timepoint,control_type,disease_stage,drug_sensitivity,treatment_phase,regimen,antibiotic_history,age,sex,bmi,collection_date,storage_temperature,extraction_kit,extraction_batch,library_batch,sequencing_run,notes
+SMOKE001,Smoke,SMOKE_SUBJECT,Baseline,sample,NA,NA,NA,NA,No,30,Unknown,NA,2026-07-12,-80C,SmokeKit,EXT_SMOKE,LIB_SMOKE,SMOKE_RUN,CI fixture

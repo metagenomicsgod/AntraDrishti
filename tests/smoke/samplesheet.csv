@@ -1,0 +1,2 @@
+sample_id,library_id,r1,r2,bam,analysis_mode,marker_type,read_type,layout,platform,barcode,run_id,chip_type,primer_set,region,primer_status,control_type
+SMOKE001,SMOKE001_16S,tests/smoke/reads.fastq,,,generic_16s,16s,short,single,illumina,,SMOKE_RUN,NA,341F_806R,V3-V4,already_trimmed,sample

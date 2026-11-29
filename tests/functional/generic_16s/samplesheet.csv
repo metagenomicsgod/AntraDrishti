@@ -1,0 +1,7 @@
+sample_id,library_id,r1,r2,bam,analysis_mode,marker_type,read_type,layout,platform,barcode,run_id,chip_type,primer_set,region,primer_status,control_type
+GEN001,GEN001_16S,tests/functional/generic_16s/reads/GEN001_R1.fastq.gz,tests/functional/generic_16s/reads/GEN001_R2.fastq.gz,,generic_16s,16s,short,paired,illumina,,GENERIC_FUNCTIONAL_RUN,NA,synthetic_primers,V3-V4,present,sample
+GEN002,GEN002_16S,tests/functional/generic_16s/reads/GEN002_R1.fastq.gz,tests/functional/generic_16s/reads/GEN002_R2.fastq.gz,,generic_16s,16s,short,paired,illumina,,GENERIC_FUNCTIONAL_RUN,NA,synthetic_primers,V3-V4,present,sample
+GEN003,GEN003_16S,tests/functional/generic_16s/reads/GEN003_R1.fastq.gz,tests/functional/generic_16s/reads/GEN003_R2.fastq.gz,,generic_16s,16s,short,paired,illumina,,GENERIC_FUNCTIONAL_RUN,NA,synthetic_primers,V3-V4,present,sample
+GEN004,GEN004_16S,tests/functional/generic_16s/reads/GEN004_R1.fastq.gz,tests/functional/generic_16s/reads/GEN004_R2.fastq.gz,,generic_16s,16s,short,paired,illumina,,GENERIC_FUNCTIONAL_RUN,NA,synthetic_primers,V3-V4,present,sample
+GEN005,GEN005_16S,tests/functional/generic_16s/reads/GEN005_R1.fastq.gz,tests/functional/generic_16s/reads/GEN005_R2.fastq.gz,,generic_16s,16s,short,paired,illumina,,GENERIC_FUNCTIONAL_RUN,NA,synthetic_primers,V3-V4,present,sample
+GEN006,GEN006_16S,tests/functional/generic_16s/reads/GEN006_R1.fastq.gz,tests/functional/generic_16s/reads/GEN006_R2.fastq.gz,,generic_16s,16s,short,paired,illumina,,GENERIC_FUNCTIONAL_RUN,NA,synthetic_primers,V3-V4,present,sample

@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use AntraDrishti, please cite the archived release and the software paper when available."
+title: "AntraDrishti"
+type: software
+authors:
+  - name: "AntraDrishti contributors"
+abstract: "A reproducible workflow and local Studio for generic 16S and combined 16S community plus targeted-species gut microbiome analysis."
+version: 0.7.1
+date-released: 2026-11-29
+license: BSD-3-Clause
+repository-code: "https://github.com/metagenomicsgod/AntraDrishti"
+url: "https://github.com/metagenomicsgod/AntraDrishti"
+keywords:
+  - gut microbiome
+  - 16S rRNA
+  - targeted sequencing
+  - Nextflow
+  - reproducible bioinformatics
+

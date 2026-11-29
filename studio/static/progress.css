@@ -1,0 +1,47 @@
+.progress-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin: 20px 0 7px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.progress-heading strong {
+  color: var(--green);
+  font-family: Georgia, serif;
+  font-size: 25px;
+  font-weight: 700;
+}
+
+.progress-track {
+  height: 12px;
+  margin: 0;
+  overflow: hidden;
+  border-radius: 999px;
+}
+
+.progress-track div {
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--green2), #52bd91);
+}
+
+.progress-summary {
+  margin: 7px 0 15px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.run-progress-percent {
+  display: block;
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.status.disconnected {
+  background: #fae5e5;
+  color: #922e2e;
+}

@@ -1,0 +1,19 @@
+Sample Name,Species Name,Read Count,Normalized Read Count,Detected
+ION001,Bacteroides fragilis,500,0.5,Detected
+ION001,Faecalibacterium prausnitzii,100,0.1,Detected
+ION001,Escherichia coli,20,0.02,Detected
+ION002,Bacteroides fragilis,500,0.5,Detected
+ION002,Faecalibacterium prausnitzii,100,0.1,Detected
+ION002,Escherichia coli,20,0.02,Detected
+ION003,Bacteroides fragilis,500,0.5,Detected
+ION003,Faecalibacterium prausnitzii,100,0.1,Detected
+ION003,Escherichia coli,20,0.02,Detected
+ION004,Bacteroides fragilis,50,0.05,Detected
+ION004,Faecalibacterium prausnitzii,600,0.6,Detected
+ION004,Escherichia coli,20,0.02,Detected
+ION005,Bacteroides fragilis,50,0.05,Detected
+ION005,Faecalibacterium prausnitzii,600,0.6,Detected
+ION005,Escherichia coli,20,0.02,Detected
+ION006,Bacteroides fragilis,50,0.05,Detected
+ION006,Faecalibacterium prausnitzii,600,0.6,Detected
+ION006,Escherichia coli,20,0.02,Detected

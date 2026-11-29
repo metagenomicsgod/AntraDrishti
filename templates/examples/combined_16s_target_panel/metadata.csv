@@ -1,0 +1,2 @@
+sample_id,group,subject_id,timepoint,control_type,disease_stage,drug_sensitivity,treatment_phase,regimen,antibiotic_history,age,sex,bmi,collection_date,storage_temperature,extraction_kit,extraction_batch,library_batch,sequencing_run,notes
+EXAMPLE002,Healthy,S002,Baseline,sample,Healthy,NA,NA,NA,No,35,Female,23.4,2026-01-10,-80C,MagMAX,EXT01,LIB01,RUN001,Replace example row

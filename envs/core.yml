@@ -1,0 +1,13 @@
+name: gmp-core
+channels: [conda-forge, bioconda]
+dependencies:
+  - python=3.12
+  - pyyaml
+  - fastqc
+  - samtools
+  - multiqc
+  - fastp
+  - cutadapt
+  - bowtie2
+  - minimap2
+  - gzip

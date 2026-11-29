@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AntraDrishti parameters",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "input": {
+      "type": "string",
+      "format": "file-path",
+      "description": "Samplesheet CSV"
+    },
+    "metadata": {
+      "type": ["string", "null"],
+      "format": "file-path",
+      "description": "Optional cohort metadata CSV"
+    },
+    "outdir": {
+      "type": "string",
+      "default": "results"
+    },
+    "database_manifest": {"type": ["string", "null"], "format": "file-path"},
+    "analysis_mode": {
+      "type": ["string", "null"],
+      "enum": ["generic_16s", "combined_16s_target_panel", null]
+    },
+    "read_type": {"type": ["string", "null"], "enum": ["short", null]},
+    "validate_only": {
+      "type": "boolean",
+      "default": false
+    },
+    "memory_low": {"type": "string", "default": "4 GB"},
+    "memory_medium": {"type": "string", "default": "12 GB"},
+    "memory_high": {"type": "string", "default": "14 GB"},
+    "run_picrust2": {
+      "type": "boolean",
+      "default": true,
+      "description": "Predict KO, EC, and MetaCyc functions from 16S ASVs using PICRUSt2"
+    },
+    "run_target_function": {
+      "type": "boolean",
+      "default": false,
+      "description": "Infer detection-weighted reference functional potential from Target Species pool abundance"
+    },
+    "ion_target_function_database": {
+      "type": ["string", "null"],
+      "format": "file-path",
+      "description": "Versioned species-to-function TSV/CSV derived from reference genomes and/or genome-scale metabolic models"
+    },
+    "picrust2_min_feature_count": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 10,
+      "description": "Minimum total cohort count retained in the PICRUSt2-only ASV table; taxonomy and diversity remain unfiltered"
+    },
+    "picrust2_min_prevalence": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 2,
+      "description": "Minimum number of samples containing an ASV in the PICRUSt2-only input; taxonomy and diversity remain unfiltered"
+    },
+    "picrust2_max_features": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 2000,
+      "description": "Maximum abundant ASVs placed by PICRUSt2 (0 disables the cap); the retained-read fraction is audited and taxonomy/diversity remain unfiltered"
+    },
+    "qiime2_environment": {
+      "type": "string",
+      "description": "Official pinned QIIME 2 amplicon Conda environment URL or local YAML path"
+    },
+    "silva_classifier": {
+      "type": ["string", "null"],
+      "format": "file-path"
+    },
+    "gtdb_ssu_classifier": {"type": ["string", "null"], "format": "file-path"},
+    "greengenes2_classifier": {"type": ["string", "null"], "format": "file-path"},
+    "ncbi_16s_classifier": {"type": ["string", "null"], "format": "file-path"},
+    "taxonomy_min_confidence": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.7},
+    "primer_forward": {"type": ["string", "null"]},
+    "primer_reverse": {"type": ["string", "null"]},
+    "cutadapt_error_rate": {"type": "number", "minimum": 0, "maximum": 0.3, "default": 0.1},
+    "cutadapt_min_length": {"type": "integer", "minimum": 1, "default": 50},
+    "qiime_sampling_depth": {"type": "integer", "minimum": 0, "default": 0},
+    "qiime_trunc_len_f": {"type": "integer", "default": 0},
+    "qiime_trunc_len_r": {"type": "integer", "default": 0},
+    "qiime_trim_left_f": {"type": "integer", "default": 0},
+    "qiime_trim_left_r": {"type": "integer", "default": 0},
+    "amplicon_denoiser": {
+      "type": "string",
+      "enum": ["dada2", "deblur"],
+      "default": "dada2",
+      "description": "Denoiser for generic 16S data; use Deblur for joined reads with non-empirical quality scores"
+    },
+    "deblur_trim_length": {"type": "integer", "minimum": 1, "default": 400},
+    "ion_target_results": {"type": ["string", "null"]},
+    "ion_target_reference": {"type": ["string", "null"], "format": "file-path"},
+    "ion_target_reference_metadata": {"type": ["string", "null"], "format": "file-path"},
+    "ion_target_min_reads": {"type": "integer", "minimum": 1, "default": 10},
+    "ion_target_min_fraction": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.0001},
+    "ion_target_min_mapq": {"type": "integer", "minimum": 0, "maximum": 60, "default": 20},
+    "ion_trim_left": {"type": "integer", "default": 0},
+    "ion_trunc_len": {"type": "integer", "default": 0},
+    "statistics_group_column": {"type": "string", "default": "group"},
+    "statistics_permutations": {"type": "integer", "minimum": 99, "default": 999},
+    "statistics_seed": {"type": "integer", "default": 17},
+    "statistics_min_group_size": {"type": "integer", "minimum": 2, "default": 3},
+    "diversity_alpha_view": {
+      "type": "string",
+      "enum": ["box", "raincloud", "points"],
+      "default": "box",
+      "description": "Initial alpha-diversity graph; all graph types remain available in the interactive report"
+    },
+    "diversity_beta_view": {
+      "type": "string",
+      "enum": ["pcoa", "distance", "heatmap"],
+      "default": "pcoa",
+      "description": "Initial beta-diversity graph; PCoA, distance boxes and clustered heatmap remain available in the interactive report"
+    },
+    "remove_contaminants": {"type": "boolean", "default": false},
+    "contaminant_prevalence_ratio": {"type": "number", "minimum": 1, "default": 2.0},
+    "contaminant_abundance_ratio": {"type": "number", "minimum": 1, "default": 10.0},
+    "contaminant_min_control_prevalence": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.5},
+    "mock_expected_composition": {
+      "type": ["string", "null"],
+      "format": "file-path",
+      "description": "Optional expected composition table for positive-control/mock-community evaluation"
+    },
+    "mock_taxonomy_depth": {"type": "integer", "minimum": 1, "maximum": 7, "default": 6},
+    "mock_min_taxon_detection_rate": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.8},
+    "mock_max_bray_curtis": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.3},
+    "mock_min_observed_relative_abundance": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.001},
+    "run_ancombc2": {
+      "type": "boolean",
+      "default": false,
+      "description": "Run ANCOM-BC2 on eligible 16S raw-count tables with metadata"
+    },
+    "ancombc2_min_group_size": {"type": "integer", "minimum": 3, "default": 5},
+    "ancombc2_prevalence_cutoff": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.1},
+    "ancombc2_alpha": {"type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.05},
+    "ancombc2_reference_level": {"type": ["string", "null"]},
+    "ancombc2_contrasts": {
+      "type": ["string", "null"],
+      "description": "Optional comma-separated reference:comparison pairs for pre-specified multi-group analyses"
+    }
+  },
+  "required": ["input"]
+}

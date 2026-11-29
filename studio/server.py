@@ -1,0 +1,1892 @@
+#!/usr/bin/env python3
+"""Dependency-free local web application for launching and monitoring AntraDrishti."""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import gzip
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import urllib.parse
+from datetime import datetime, timezone
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+try:
+    from .metadata_import import import_metadata
+except ImportError:  # Running as ``python studio/server.py``.
+    from metadata_import import import_metadata
+
+try:
+    from .recovery import (
+        MAX_RECOVERY_ATTEMPTS,
+        ai_enabled as recovery_ai_enabled,
+        append_audit as append_recovery_audit,
+        diagnose as diagnose_failure,
+        memory_patch as recovery_memory_patch,
+    )
+except ImportError:  # Running as ``python studio/server.py``.
+    from recovery import (
+        MAX_RECOVERY_ATTEMPTS,
+        ai_enabled as recovery_ai_enabled,
+        append_audit as append_recovery_audit,
+        diagnose as diagnose_failure,
+        memory_patch as recovery_memory_patch,
+    )
+
+
+ROOT = Path(__file__).resolve().parents[1]
+STATIC = Path(__file__).resolve().parent / "static"
+STATE = ROOT / "studio-data"
+RUNS = STATE / "runs"
+DOWNLOADS = STATE / "downloads"
+TRASH = STATE / "trash"
+COMBINED_PANEL_MODE = "combined_16s_target_panel"
+LEGACY_COMBINED_PANEL_MODE = "_".join(("ion", "ampliseq", "microbiome", "health"))
+PUBLIC_MODES = {"generic_16s", COMBINED_PANEL_MODE}
+ALLOWED_MODES = PUBLIC_MODES | {LEGACY_COMBINED_PANEL_MODE}
+SAMPLESHEET_FIELDS = [
+    "sample_id", "library_id", "r1", "r2", "bam", "analysis_mode",
+    "marker_type", "read_type", "layout", "platform", "barcode", "run_id",
+    "chip_type", "primer_set", "region", "primer_status", "control_type",
+]
+METADATA_FIELDS = [
+    "sample_id", "group", "subject_id", "timepoint", "control_type",
+    "disease_stage", "drug_sensitivity", "treatment_phase", "regimen",
+    "antibiotic_history", "age", "sex", "bmi", "collection_date",
+    "storage_temperature", "extraction_kit", "extraction_batch",
+    "library_batch", "sequencing_run", "notes",
+]
+PROCESSES: dict[str, subprocess.Popen[str]] = {}
+DOWNLOAD_PROCESSES: dict[str, subprocess.Popen[str]] = {}
+PROCESS_LOCK = threading.Lock()
+
+
+def canonical_analysis_mode(mode: Any) -> str:
+    value = str(mode or "").strip()
+    return COMBINED_PANEL_MODE if value == LEGACY_COMBINED_PANEL_MODE else value
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def safe_slug(value: str) -> str:
+    value = re.sub(r"[^A-Za-z0-9._-]+", "-", value.strip()).strip("-.")
+    return value[:80] or f"analysis-{datetime.now():%Y%m%d-%H%M%S}"
+
+
+def natural_sort_key(value: str) -> list[tuple[int, Any]]:
+    """Sort sample identifiers as 1, 2, 10 while remaining stable for text IDs."""
+    return [(0, int(part)) if part.isdigit() else (1, part.lower()) for part in re.split(r"(\d+)", value)]
+
+
+def strip_sequence_suffix(name: str) -> str:
+    lowered = name.lower()
+    for suffix in (".fastq.gz", ".fq.gz", ".fasta.gz", ".fa.gz", ".fastq", ".fq", ".fasta", ".fa", ".bam"):
+        if lowered.endswith(suffix):
+            name = name[: -len(suffix)]
+            break
+    return name
+
+
+def sample_and_mate(path: str) -> tuple[str, int | None]:
+    stem = strip_sequence_suffix(Path(path.replace("\\", "/")).name)
+    # Barcode identifiers such as IonCode_0101 and IonCode_0102 are two
+    # independent single-end libraries, not an R1/R2 read pair.
+    if re.search(r"(?:ioncode|barcode|index)[_.-]?0*\d+$", stem, flags=re.IGNORECASE):
+        return safe_slug(stem), None
+    patterns = [
+        r"^(.*?)(?:[_\.-]R([12]))(?:[_\.-]?\d+)?$",
+        r"^(.*?)(?:[_\.-]([12]))$",
+    ]
+    for pattern in patterns:
+        match = re.match(pattern, stem, flags=re.IGNORECASE)
+        if match and match.group(1):
+            return safe_slug(match.group(1)), int(match.group(2))
+    return safe_slug(stem), None
+
+
+def sequence_barcode(path: str) -> str:
+    """Extract a numeric library barcode from a supported filename."""
+    name = Path(path.replace("\\", "/")).name
+    for pattern in (r"IonCode[_-]?0*(\d+)", r"barcode[_-]?0*(\d+)", r"index[_-]?0*(\d+)"):
+        match = re.search(pattern, name, flags=re.IGNORECASE)
+        if match:
+            return str(int(match.group(1)))
+    return ""
+
+
+def combined_panel_run_key(path: str) -> str:
+    """Return the sequencing-run part of an IonCode filename.
+
+    Barcode numbers are reused between chips and sequencing dates. Pairing must
+    therefore happen within a run, never against a global barcode namespace.
+    """
+    name = Path(path.replace("\\", "/")).name
+    stem = re.sub(r"(?i)\.(?:fastq|fq|fasta|fa)(?:\.gz)?$|\.bam$", "", name)
+    match = re.match(r"(?i)^(.*?)[._-]?IonCode[_-]?0*\d+$", stem)
+    return (match.group(1) if match else stem).strip("._-").lower()
+
+
+def combined_panel_run_label(run_key: str) -> str:
+    """Create a compact, stable label only when reused barcodes need one."""
+    parts: list[str] = []
+    date = re.search(r"(?i)(?:^|[_-])(20\d{2})[_-](\d{2})[_-](\d{2})(?:[_-]|$)", run_key)
+    run = re.search(r"(?i)run[_-]?0*(\d+)", run_key)
+    chip = re.search(r"(?i)chip[_-]?0*(\d+)", run_key)
+    if date:
+        parts.append("".join(date.groups()))
+    if run:
+        parts.append(f"RUN{int(run.group(1)):02d}")
+    if chip:
+        parts.append(f"CHIP{int(chip.group(1)):02d}")
+    digest = hashlib.sha1(run_key.encode("utf-8")).hexdigest()[:6].upper()
+    return safe_slug("_".join(parts + [digest]) if parts else f"RUN_{digest}").upper()
+
+
+def infer_combined_panel_pairs(files: list[Any]) -> list[dict[str, Any]]:
+    """Assign alternating Target/16S barcodes within each sequencing run.
+
+    Explicit metadata remains authoritative. Unassigned files are de-duplicated
+    by filename so copying a selected file into the Studio workspace replaces
+    its original path instead of creating a second logical library.
+    """
+    raw_items = [dict(item) if isinstance(item, dict) else {"path": str(item)} for item in files]
+    if not raw_items:
+        return raw_items
+
+    explicit_items: list[dict[str, Any]] = []
+    automatic_items: list[dict[str, Any]] = []
+    automatic_positions: dict[str, int] = {}
+    accepted_markers = {"16s", "target", "target_species", "target-species", "target species"}
+    for item in raw_items:
+        marker = str(item.get("marker_type", "")).strip().lower()
+        if str(item.get("sample_id", "")).strip() or marker in accepted_markers:
+            explicit_items.append(item)
+            continue
+        filename = Path(str(item.get("path", "")).replace("\\", "/")).name.lower()
+        if filename and filename in automatic_positions:
+            # The later item is the Studio-owned copy appended after the source
+            # path. Prefer it while retaining the original order.
+            automatic_items[automatic_positions[filename]] = item
+        else:
+            if filename:
+                automatic_positions[filename] = len(automatic_items)
+            automatic_items.append(item)
+
+    grouped: dict[str, list[tuple[dict[str, Any], int]]] = {}
+    for item in automatic_items:
+        path = str(item.get("path", ""))
+        barcode = sequence_barcode(path)
+        if barcode:
+            grouped.setdefault(combined_panel_run_key(path), []).append((item, int(barcode)))
+
+    pair_runs: dict[int, set[str]] = {}
+    for run_key, members in grouped.items():
+        for _, barcode in members:
+            target_barcode = barcode if barcode % 2 == 1 else barcode - 1
+            pair_runs.setdefault(target_barcode, set()).add(run_key)
+
+    for run_key, members in grouped.items():
+        present = {barcode for _, barcode in members}
+        for item, barcode in members:
+            target_barcode = barcode if barcode % 2 == 1 else barcode - 1
+            marker_barcode = target_barcode + 1
+            pair_name = f"BC{target_barcode}-BC{marker_barcode}"
+            if len(pair_runs.get(target_barcode, set())) > 1:
+                pair_name = f"{combined_panel_run_label(run_key)}_{pair_name}"
+            item["sample_id"] = pair_name
+            item["marker_type"] = "target_species" if barcode % 2 == 1 else "16s"
+            item["barcode"] = str(barcode)
+            item["auto_paired"] = target_barcode in present and marker_barcode in present
+
+    return explicit_items + automatic_items
+
+
+def platform_for(mode: str, requested: str | None) -> str:
+    mode = canonical_analysis_mode(mode)
+    if requested:
+        if mode == COMBINED_PANEL_MODE and normalized_platform(requested) == "iontorrent":
+            return "iontorrent"
+        return requested
+    return "iontorrent" if mode == COMBINED_PANEL_MODE else "illumina"
+
+
+def normalized_platform(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", value.lower())
+
+
+def build_samplesheet(payload: dict[str, Any]) -> tuple[list[dict[str, str]], list[str]]:
+    mode = canonical_analysis_mode(payload.get("analysis_mode"))
+    read_type = str(payload.get("read_type", "short"))
+    files = payload.get("sequence_files") or []
+    if mode == COMBINED_PANEL_MODE:
+        files = infer_combined_panel_pairs(files)
+    issues: list[str] = []
+    grouped: dict[tuple[str, str], dict[str, Any]] = {}
+
+    if mode not in ALLOWED_MODES:
+        issues.append("Select a supported analysis mode.")
+    if not files:
+        issues.append("Add at least one FASTQ.GZ, FASTQ, FASTA.GZ or BAM file.")
+
+    for item in files:
+        if isinstance(item, str):
+            item = {"path": item}
+        raw_path = str(item.get("path", "")).strip().strip('"')
+        if not raw_path:
+            continue
+        stored_path = str(native_path(raw_path)) if os.name != "nt" else raw_path
+        marker = str(item.get("marker_type") or ("16s" if mode == "generic_16s" else "")).lower()
+        if marker in {"target", "target-species", "target species"}:
+            marker = "target_species"
+        if mode == COMBINED_PANEL_MODE and marker not in {"16s", "target_species"}:
+            issues.append(f"Combined-panel file {raw_path} must use marker type 16s or target_species.")
+            continue
+        detected_sample, mate = sample_and_mate(raw_path)
+        raw_requested_sample = str(item.get("sample_id", "")).strip()
+        requested_sample = safe_slug(raw_requested_sample) if raw_requested_sample else ""
+        sample = requested_sample or detected_sample
+        key = (sample, marker)
+        group = grouped.setdefault(key, {"sample_id": sample, "marker": marker, "r1": "", "r2": "", "bam": "", "barcode": ""})
+        if item.get("barcode"):
+            group["barcode"] = str(item.get("barcode", "")).strip()
+        low = raw_path.lower()
+        if low.endswith(".bam"):
+            if group["bam"]:
+                issues.append(f"More than one BAM was assigned to {sample}/{marker}.")
+            group["bam"] = stored_path
+        elif mate == 2:
+            if group["r2"]:
+                issues.append(f"More than one R2 was assigned to {sample}/{marker}.")
+            group["r2"] = stored_path
+        else:
+            if group["r1"]:
+                issues.append(f"More than one R1/single read was assigned to {sample}/{marker}.")
+            group["r1"] = stored_path
+
+    rows: list[dict[str, str]] = []
+    run_id = safe_slug(str(payload.get("project_name", "ANTRADRISHTI_RUN"))).upper()
+    platform = platform_for(mode, str(payload.get("platform", "")).strip() or None)
+    for (_, marker), group in sorted(grouped.items()):
+        if group["r2"] and not group["r1"]:
+            issues.append(f"R2 has no matching R1 for {group['sample_id']}/{marker}.")
+        layout = "paired" if group["r1"] and group["r2"] else "single"
+        row = {field: "" for field in SAMPLESHEET_FIELDS}
+        row.update({
+            "sample_id": group["sample_id"],
+            "library_id": f"{group['sample_id']}_{marker.upper()}",
+            "r1": group["r1"], "r2": group["r2"], "bam": group["bam"],
+            "analysis_mode": mode, "marker_type": marker, "read_type": read_type,
+            "layout": layout, "platform": platform, "run_id": run_id,
+            "chip_type": str(payload.get("chip_type", "")),
+            "barcode": group["barcode"],
+            "primer_set": str(payload.get("primer_set", "")),
+            "region": str(payload.get("region", "")),
+            "primer_status": str(payload.get("primer_status") or ("present" if payload.get("primer_forward") else "absent")),
+            "control_type": "sample",
+        })
+        rows.append(row)
+
+    if mode == COMBINED_PANEL_MODE and rows:
+        markers = {row["marker_type"] for row in rows}
+        if "16s" not in markers:
+            issues.append("Combined panel requires at least one 16S community library.")
+        if "target_species" not in markers and not payload.get("ion_target_results"):
+            issues.append("Add Target Species Pool reads or a compatible Target Species result table.")
+        if "target_species" in markers:
+            by_sample: dict[str, list[dict[str, str]]] = {}
+            for row in rows:
+                by_sample.setdefault(row["sample_id"], []).append(row)
+            for sample_id, sample_rows in by_sample.items():
+                sample_markers = {row["marker_type"] for row in sample_rows}
+                if sample_markers != {"16s", "target_species"}:
+                    missing = sorted({"16s", "target_species"} - sample_markers)
+                    issues.append(f"Combined-panel sample {sample_id} has an incomplete T/S pair; missing {', '.join(missing)} library.")
+                barcodes = [row["barcode"] for row in sample_rows if row["barcode"]]
+                if len(barcodes) != len(set(barcodes)):
+                    issues.append(f"Combined-panel sample {sample_id} must use distinct barcodes for its T and S libraries.")
+    if mode in {"generic_16s", COMBINED_PANEL_MODE}:
+        primer_status = str(payload.get("primer_status") or ("present" if payload.get("primer_forward") else "absent"))
+        if primer_status == "auto":
+            issues.append("Automatic primer detection was inconclusive; provide primers or explicitly choose already trimmed/do not trim.")
+        elif primer_status not in {"present", "already_trimmed", "absent"}:
+            issues.append("Primer status must be present, already_trimmed, or absent.")
+        if primer_status == "present" and not payload.get("primer_forward"):
+            issues.append("Provide the forward primer sequence when primer status is present.")
+    return rows, issues
+
+
+def normalize_metadata(payload: dict[str, Any], sample_ids: list[str]) -> tuple[list[dict[str, str]], list[str]]:
+    incoming = payload.get("metadata") or []
+    by_sample = {str(row.get("sample_id", "")).strip(): row for row in incoming if isinstance(row, dict)}
+    rows: list[dict[str, str]] = []
+    issues: list[str] = []
+    for sample_id in sample_ids:
+        source = by_sample.get(sample_id, {})
+        row = {field: str(source.get(field, "")).strip() for field in METADATA_FIELDS}
+        row["sample_id"] = sample_id
+        row["subject_id"] = row["subject_id"] or sample_id
+        row["control_type"] = row["control_type"] or "sample"
+        rows.append(row)
+    extras = sorted(set(by_sample) - set(sample_ids) - {""})
+    if extras:
+        issues.append("Metadata contains samples not present in sequence files: " + ", ".join(extras))
+    return rows, issues
+
+
+def native_path(value: str) -> Path:
+    value = value.strip()
+    if os.name != "nt" and re.match(r"^[A-Za-z]:[\\/]", value):
+        drive = value[0].lower()
+        tail = value[2:].replace("\\", "/").lstrip("/")
+        return Path(f"/mnt/{drive}/{tail}")
+    return Path(value).expanduser()
+
+
+IUPAC = {
+    "A": "A", "C": "C", "G": "G", "T": "T", "M": "[AC]", "R": "[AG]",
+    "W": "[AT]", "S": "[CG]", "Y": "[CT]", "K": "[GT]", "V": "[ACG]",
+    "H": "[ACT]", "D": "[AGT]", "B": "[CGT]", "N": "[ACGT]",
+}
+PRIMER_CATALOGUE = [
+    {"name": "27F", "sequence": "AGAGTTTGATCMTGGCTCAG", "direction": "forward", "region": "V1-V9"},
+    {"name": "338F", "sequence": "ACTCCTACGGGAGGCAGCAG", "direction": "forward", "region": "V3-V4"},
+    {"name": "341F", "sequence": "CCTACGGGNGGCWGCAG", "direction": "forward", "region": "V3-V4"},
+    {"name": "515F", "sequence": "GTGYCAGCMGCCGCGGTAA", "direction": "forward", "region": "V4"},
+    {"name": "785R", "sequence": "GACTACHVGGGTATCTAATCC", "direction": "reverse", "region": "V3-V4"},
+    {"name": "806R", "sequence": "GGACTACHVGGGTWTCTAAT", "direction": "reverse", "region": "V4"},
+    {"name": "1492R", "sequence": "TACGGYTACCTTGTTACGACTT", "direction": "reverse", "region": "V1-V9"},
+]
+
+
+def primer_regex(sequence: str) -> re.Pattern[str]:
+    return re.compile("".join(IUPAC[base] for base in sequence.upper()))
+
+
+def score_primer_catalogue(sequences: list[str], direction: str) -> list[dict[str, Any]]:
+    if not sequences:
+        return []
+    scored = []
+    for primer in PRIMER_CATALOGUE:
+        if primer["direction"] != direction:
+            continue
+        pattern = primer_regex(primer["sequence"])
+        matches = [pattern.search(read[:40].upper()) for read in sequences]
+        offsets = [match.start() for match in matches if match]
+        hits = len(offsets)
+        confidence = hits / len(sequences)
+        mean_offset = sum(offsets) / hits if hits else 40.0
+        # Prefer a true read-start primer over a shorter nested catalogue motif.
+        score = confidence - min(mean_offset, 10.0) * 0.01
+        scored.append({
+            **primer, "hits": hits, "reads": len(sequences), "confidence": confidence,
+            "mean_start_offset": mean_offset, "score": score,
+        })
+    return sorted(scored, key=lambda item: (item["score"], len(item["sequence"])), reverse=True)
+
+
+def read_fastq_sequences(path: str, limit: int = 5000) -> list[str]:
+    source = native_path(path)
+    opener = gzip.open if source.name.lower().endswith(".gz") else open
+    sequences: list[str] = []
+    with opener(source, "rt", encoding="utf-8", errors="replace") as handle:
+        fasta = source.name.lower().endswith((".fasta", ".fa", ".fasta.gz", ".fa.gz"))
+        if fasta:
+            current: list[str] = []
+            for line in handle:
+                line = line.strip()
+                if line.startswith(">"):
+                    if current:
+                        sequences.append("".join(current))
+                        if len(sequences) >= limit:
+                            break
+                    current = []
+                elif line:
+                    current.append(line)
+            if current and len(sequences) < limit:
+                sequences.append("".join(current))
+            return sequences
+        for _ in range(limit):
+            header = handle.readline()
+            sequence = handle.readline().strip()
+            handle.readline()
+            handle.readline()
+            if not header or not sequence:
+                break
+            sequences.append(sequence)
+    return sequences
+
+
+def detect_primers(payload: dict[str, Any]) -> dict[str, Any]:
+    rows, issues = build_samplesheet(payload)
+    if issues and not rows:
+        raise ValueError("Cannot inspect primers until sequence files are detected.")
+    mode = canonical_analysis_mode(payload.get("analysis_mode"))
+    # Target Species reads are produced by a different multiplex primer pool and
+    # must never dilute or determine the 16S primer decision.
+    candidate_rows = [row for row in rows if row.get("marker_type") == "16s"]
+    if not candidate_rows:
+        raise ValueError("No 16S Gene Pool library is available for primer inspection.")
+    r1_sequences: list[str] = []
+    r2_sequences: list[str] = []
+    inspected = 0
+    for row in candidate_rows[:3]:
+        if row["r1"]:
+            r1_sequences.extend(read_fastq_sequences(row["r1"], 5000))
+        if row["r2"]:
+            r2_sequences.extend(read_fastq_sequences(row["r2"], 5000))
+        inspected += 1
+    forward_scores = score_primer_catalogue(r1_sequences, "forward")
+    reverse_scores = score_primer_catalogue(r2_sequences, "reverse")
+    forward = forward_scores[0] if forward_scores else None
+    reverse = reverse_scores[0] if reverse_scores else None
+    threshold = 0.60
+    detected = bool(forward and forward["confidence"] >= threshold and (not r2_sequences or (reverse and reverse["confidence"] >= threshold)))
+    max_evidence = max(
+        [float(item["confidence"]) for item in forward_scores + reverse_scores] or [0.0]
+    )
+    reads_inspected = len(r1_sequences) + len(r2_sequences)
+    # Torrent/Ion Reporter outputs for this specific dual-pool assay contain
+    # filtered and trimmed library reads. With adequate sampling and virtually
+    # no catalogue primer evidence, treating the reads as already trimmed is
+    # safer than inventing a primer or blocking a valid kit workflow.
+    already_trimmed = bool(
+        not detected
+        and mode == COMBINED_PANEL_MODE
+        and reads_inspected >= 250
+        and max_evidence <= 0.01
+    )
+    region = ""
+    if forward and reverse and {forward["name"], reverse["name"]} == {"338F", "806R"}:
+        region = "V3-V4"
+    elif forward and forward["confidence"] >= threshold:
+        region = forward["region"]
+    primer_status = "present" if detected else ("already_trimmed" if already_trimmed else "auto")
+    if detected:
+        message = "High-confidence primer pair detected."
+    elif already_trimmed:
+        message = (
+            "No catalogued primer sequence was found in the sampled 16S read ends; these combined-panel "
+            "reads are classified as already trimmed."
+        )
+    else:
+        message = (
+            "Primer evidence is inconclusive. Choose already trimmed only when confirmed by "
+            "the sequencing/export workflow, or provide the actual primer sequences."
+        )
+    return {
+        "detected": detected, "threshold": threshold, "libraries_inspected": inspected,
+        "reads_inspected": reads_inspected, "max_primer_confidence": max_evidence,
+        "forward": forward, "reverse": reverse, "region": region,
+        "primer_status": primer_status, "already_trimmed": already_trimmed,
+        "message": message,
+    }
+
+
+def apply_automatic_defaults(payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Apply installed references without requiring users to expose paths."""
+    effective = dict(payload)
+    overrides: dict[str, Any] = {}
+    mode = canonical_analysis_mode(effective.get("analysis_mode"))
+    classifier = ROOT / "references" / "silva_classifier.qza"
+    if mode in {"generic_16s", COMBINED_PANEL_MODE} and not str(effective.get("silva_classifier", "")).strip() and classifier.is_file():
+        effective["silva_classifier"] = str(classifier)
+        overrides["silva_classifier"] = str(classifier)
+    if mode == COMBINED_PANEL_MODE:
+        strategy = str(effective.get("ion_target_strategy", "vendor")).strip() or "vendor"
+        target_results = str(effective.get("ion_target_results", "")).strip()
+        target_reference = str(effective.get("ion_target_reference", "")).strip()
+        target_metadata = str(effective.get("ion_target_reference_metadata", "")).strip()
+        installed_reference = ROOT / "references" / "ion_target_species" / "Microbiome_health_panel_reference.fasta"
+        installed_metadata = ROOT / "references" / "ion_target_species" / "target_reference_metadata.tsv"
+        if strategy == "vendor" and not target_results and not target_reference and not target_metadata:
+            if installed_reference.is_file() and installed_metadata.is_file():
+                effective["ion_target_reference"] = str(installed_reference)
+                effective["ion_target_reference_metadata"] = str(installed_metadata)
+                overrides["ion_target_reference"] = str(installed_reference)
+                overrides["ion_target_reference_metadata"] = str(installed_metadata)
+        function_database = ROOT / "references" / "ion_target_function" / "target_function_reference.tsv"
+        if effective.get("run_target_function") and not str(effective.get("ion_target_function_database", "")).strip() and function_database.is_file():
+            effective["ion_target_function_database"] = str(function_database)
+            overrides["ion_target_function_database"] = str(function_database)
+    return effective, overrides
+
+
+def validate_payload(payload: dict[str, Any], check_files: bool = True) -> dict[str, Any]:
+    payload, option_overrides = apply_automatic_defaults(payload)
+    rows, issues = build_samplesheet(payload)
+    warnings: list[str] = []
+    incomplete: dict[str, list[str]] = {}
+
+    # A dual-pool Ion run is scientifically interpretable only when a biological
+    # sample has both its 16S (S) and Target Species (T) libraries.  Do not fail
+    # an otherwise usable cohort because one barcode/library is absent: omit the
+    # incomplete biological sample, report exactly what was omitted, and run all
+    # complete pairs.  The command-line pipeline still receives a strict,
+    # pair-complete samplesheet and therefore never fabricates the missing assay.
+    mode = canonical_analysis_mode(payload.get("analysis_mode"))
+    if mode == COMBINED_PANEL_MODE and any(
+        row.get("marker_type") == "target_species" for row in rows
+    ):
+        by_sample: dict[str, list[dict[str, str]]] = {}
+        for row in rows:
+            by_sample.setdefault(row["sample_id"], []).append(row)
+        for sample_id, sample_rows in by_sample.items():
+            present = {row["marker_type"] for row in sample_rows}
+            missing = sorted({"16s", "target_species"} - present)
+            if missing:
+                incomplete[sample_id] = missing
+
+        if incomplete:
+            # build_samplesheet reports incomplete pairs as errors because it is
+            # also used by strict non-Studio callers.  Studio explicitly converts
+            # only those known pair errors into audited omission warnings.
+            pair_errors = {
+                f"Combined-panel sample {sample_id} has an incomplete T/S pair; missing {', '.join(missing)} library."
+                for sample_id, missing in incomplete.items()
+            }
+            issues = [issue for issue in issues if issue not in pair_errors]
+            rows = [row for row in rows if row["sample_id"] not in incomplete]
+            for sample_id in sorted(incomplete, key=natural_sort_key):
+                missing = ", ".join(incomplete[sample_id])
+                warnings.append(
+                    f"Excluded incomplete combined-panel sample {sample_id} from this run: missing {missing} library; "
+                    "its unmatched library was omitted."
+                )
+            if not rows:
+                issues.append("Combined-panel analysis requires at least one complete 16S and Target Species T/S pair.")
+
+    sample_ids = sorted({row["sample_id"] for row in rows}, key=natural_sort_key)
+    metadata_payload = payload
+    if payload.get("metadata_enabled") and incomplete:
+        # Metadata for a deliberately omitted incomplete sample is not an error;
+        # keep it out of the run-level metadata written for the complete cohort.
+        metadata_payload = dict(payload)
+        metadata_payload["metadata"] = [
+            row for row in (payload.get("metadata") or [])
+            if not isinstance(row, dict) or str(row.get("sample_id", "")).strip() not in incomplete
+        ]
+    metadata, metadata_issues = normalize_metadata(metadata_payload, sample_ids)
+    issues.extend(metadata_issues)
+    if check_files:
+        for row in rows:
+            for field in ("r1", "r2", "bam"):
+                value = row[field]
+                if value and not native_path(value).exists():
+                    issues.append(f"Input file does not exist: {value}")
+    if len(sample_ids) < 3:
+        warnings.append("Fewer than three samples: cohort statistics will be limited.")
+    if mode == COMBINED_PANEL_MODE and any(row["sample_id"].startswith("BC") for row in rows):
+        warnings.append(
+            "AntraDrishti automatically paired consecutive barcodes as Target Species (odd barcode) and "
+            "16S community (next even barcode). Import metadata to replace barcode-pair names when desired."
+        )
+    if payload.get("metadata_enabled"):
+        groups = {row["group"] for row in metadata if row["group"]}
+        if len(groups) < 2:
+            warnings.append("Add at least two metadata groups for comparative statistics, or disable metadata.")
+
+    mode = canonical_analysis_mode(payload.get("analysis_mode"))
+    classifier = str(payload.get("silva_classifier", "")).strip()
+    if mode in {"generic_16s", COMBINED_PANEL_MODE} and not classifier:
+        issues.append("SILVA classifier path is required for 16S taxonomy.")
+    if mode == COMBINED_PANEL_MODE:
+        has_raw_target_reads = any(row.get("marker_type") == "target_species" for row in rows)
+        target_strategy = str(payload.get("ion_target_strategy", "vendor")).strip() or "vendor"
+        target_results = str(payload.get("ion_target_results", "")).strip()
+        target_reference = str(payload.get("ion_target_reference", "")).strip()
+        target_metadata = str(payload.get("ion_target_reference_metadata", "")).strip()
+        has_complete_reference = bool(target_reference and target_metadata)
+
+        if target_strategy not in {"vendor", "16s_panel_screen"}:
+            issues.append("Choose either vendor Target Species analysis or the 16S-based panel research screen.")
+        elif target_strategy == "16s_panel_screen":
+            if target_results or target_reference or target_metadata:
+                issues.append(
+                    "The 16S panel screen cannot be combined with vendor Target Species results or references; "
+                    "clear the Option A/B paths or choose vendor analysis."
+                )
+            warnings.append(
+                "Target Species fallback selected: panel organisms will be screened from species-level 16S "
+                "taxonomy and S-pool feature-table read counts. Raw T-pool reads receive QC only. This is not "
+                "equivalent to the Ion Reporter 73-target assay."
+            )
+        elif target_results and (target_reference or target_metadata):
+            issues.append(
+                "Choose one Target Species mapping source: either an Ion Reporter result table "
+                "or the kit-compatible reference FASTA plus reference metadata, not both."
+            )
+        elif bool(target_reference) != bool(target_metadata):
+            issues.append(
+                "Raw Target Species mapping requires both the kit-compatible reference FASTA "
+                "and its reference-to-species metadata TSV."
+            )
+        elif has_raw_target_reads and not target_results and not has_complete_reference:
+            issues.append(
+                "Raw Target Species Pool reads cannot be mapped yet. Supply either an exported "
+                "Ion Reporter Target Species result table, or both the kit-compatible "
+                "Microbiome_health_panel_reference FASTA and its reference-to-species metadata TSV. "
+                "The AntraDrishti species-name catalogue is a reporting overlay, not a nucleotide reference."
+            )
+
+        if check_files:
+            for label, value in (
+                ("Ion Reporter Target Species result table", target_results),
+                ("Target Species reference FASTA", target_reference),
+                ("Target Species reference metadata", target_metadata),
+            ):
+                if value and not native_path(value).is_file():
+                    issues.append(f"{label} does not exist: {value}")
+        target_function_database = str(payload.get("ion_target_function_database", "")).strip()
+        if payload.get("run_target_function"):
+            if not target_function_database:
+                warnings.append(
+                    "Target Species reference-functional profiling was disabled because no versioned "
+                    "species-to-function database was supplied. The run will continue with Target Species "
+                    "read counts, detection and organism-level research context."
+                )
+                option_overrides["run_target_function"] = False
+            elif check_files and not native_path(target_function_database).is_file():
+                warnings.append(
+                    f"Target Species reference-functional profiling was disabled because its database does not "
+                    f"exist: {target_function_database}. The remaining combined-panel analysis will continue."
+                )
+                option_overrides["run_target_function"] = False
+                option_overrides["ion_target_function_database"] = ""
+    mock_composition = str(payload.get("mock_expected_composition", "")).strip()
+    if mock_composition and mode not in {"generic_16s", COMBINED_PANEL_MODE}:
+        issues.append("Mock-community composition testing is available only for 16S analyses.")
+    if mock_composition and check_files and not native_path(mock_composition).is_file():
+        issues.append(f"Expected mock-community composition table does not exist: {mock_composition}")
+    if mock_composition and payload.get("metadata_enabled"):
+        control_types = {row.get("control_type", "") for row in metadata}
+        if "positive_control" not in control_types:
+            warnings.append("An expected mock composition was supplied, but no metadata row is marked positive_control.")
+    if payload.get("run_ancombc2"):
+        if mode not in {"generic_16s", COMBINED_PANEL_MODE}:
+            issues.append("ANCOM-BC2 is available only for 16S analyses.")
+        if not payload.get("metadata_enabled"):
+            issues.append("ANCOM-BC2 requires cohort metadata with a populated group column.")
+        else:
+            group_counts: dict[str, int] = {}
+            for row in metadata:
+                group = row.get(str(payload.get("statistics_group_column") or "group"), "")
+                if group:
+                    group_counts[group] = group_counts.get(group, 0) + 1
+            minimum = int(payload.get("ancombc2_min_group_size") or 5)
+            contrasts = str(payload.get("ancombc2_contrasts") or "").strip()
+            if contrasts:
+                parsed_contrasts: list[tuple[str, str]] = []
+                for item in contrasts.split(","):
+                    levels = [level.strip() for level in item.split(":")]
+                    if len(levels) != 2 or not all(levels) or levels[0] == levels[1]:
+                        issues.append(f"Invalid ANCOM-BC2 contrast '{item}'. Use reference:comparison pairs.")
+                        continue
+                    parsed_contrasts.append((levels[0], levels[1]))
+                for reference, comparison in parsed_contrasts:
+                    absent = [level for level in (reference, comparison) if level not in group_counts]
+                    if absent:
+                        issues.append(f"ANCOM-BC2 contrast {reference}:{comparison} contains absent group(s): {', '.join(absent)}.")
+                    elif min(group_counts[reference], group_counts[comparison]) < minimum:
+                        warnings.append(
+                            f"ANCOM-BC2 contrast {reference}:{comparison} will be marked NOT RUN; "
+                            f"each group requires at least {minimum} samples."
+                        )
+            elif len(group_counts) != 2:
+                warnings.append("ANCOM-BC2 requires exactly two groups or pre-specified reference:comparison contrasts.")
+            elif any(count < minimum for count in group_counts.values()):
+                warnings.append(f"ANCOM-BC2 will be marked NOT RUN because every group requires at least {minimum} samples.")
+    return {
+        "valid": not issues,
+        "issues": sorted(set(issues)),
+        "warnings": sorted(set(warnings)),
+        "samples": sample_ids,
+        "libraries": rows,
+        "metadata": metadata,
+        "option_overrides": option_overrides,
+    }
+
+
+def write_csv(path: Path, fields: list[str], rows: list[dict[str, str]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def to_wsl_path(path: Path | str) -> str:
+    value = str(path)
+    match = re.match(r"^([A-Za-z]):[\\/](.*)$", value)
+    if not match:
+        return value.replace("\\", "/")
+    return f"/mnt/{match.group(1).lower()}/{match.group(2).replace(chr(92), '/')}"
+
+
+def create_params(payload: dict[str, Any], run_dir: Path) -> dict[str, Any]:
+    result_dir = run_dir / "results"
+    params: dict[str, Any] = {
+        "input": str(run_dir / "samplesheet.csv"),
+        "outdir": str(result_dir),
+        "analysis_mode": canonical_analysis_mode(payload["analysis_mode"]),
+        "read_type": payload.get("read_type", "short"),
+        "database_manifest": str(ROOT / "config" / "databases.yml"),
+        "memory_low": payload.get("memory_low", "4 GB"),
+        "memory_medium": payload.get("memory_medium", "16 GB"),
+        "memory_high": payload.get("memory_high", "20 GB"),
+        "picrust2_max_features": int(payload.get("picrust2_max_features", 2000)),
+    }
+    if payload.get("metadata_enabled"):
+        params["metadata"] = str(run_dir / "metadata.csv")
+    optional = [
+        "silva_classifier", "gtdb_ssu_classifier", "greengenes2_classifier", "ncbi_16s_classifier",
+        "primer_forward", "primer_reverse", "amplicon_denoiser", "ion_target_strategy", "ion_target_results",
+        "ion_target_reference", "ion_target_reference_metadata", "ion_target_function_database",
+        "statistics_group_column",
+        "diversity_alpha_view", "diversity_beta_view",
+        "mock_expected_composition", "ancombc2_reference_level", "ancombc2_contrasts",
+    ]
+    flags = ["run_picrust2", "run_target_function", "run_ancombc2", "remove_contaminants"]
+    numbers = [
+        "qiime_sampling_depth", "statistics_permutations", "taxonomy_min_confidence",
+        "mock_taxonomy_depth", "mock_min_taxon_detection_rate", "mock_max_bray_curtis",
+        "mock_min_observed_relative_abundance",
+        "ancombc2_min_group_size", "ancombc2_prevalence_cutoff", "ancombc2_alpha",
+    ]
+    for key in optional + flags + numbers:
+        if key in payload and payload[key] not in (None, ""):
+            params[key] = payload[key]
+    return params
+
+
+def state_path(run_id: str) -> Path:
+    return RUNS / run_id / "run.json"
+
+
+def read_state(run_id: str) -> dict[str, Any]:
+    path = state_path(run_id)
+    if not path.exists():
+        raise FileNotFoundError(run_id)
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def write_state(run_id: str, state: dict[str, Any]) -> None:
+    path = state_path(run_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    temp.replace(path)
+
+
+def available_wsl_distros() -> list[str]:
+    if os.name != "nt":
+        return []
+    try:
+        raw = subprocess.check_output(["wsl.exe", "-l", "-q"], timeout=8)
+        if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+            output = raw.decode("utf-16", errors="replace")
+        elif b"\x00" in raw:
+            output = raw.decode("utf-16-le", errors="replace")
+        else:
+            output = raw.decode("utf-8", errors="replace")
+        return [line.replace("\x00", "").strip() for line in output.splitlines() if line.replace("\x00", "").strip()]
+    except Exception:
+        return []
+
+
+def build_command(run_dir: Path, params_path: Path) -> list[str]:
+    trace = run_dir / "execution_trace.tsv"
+    report = run_dir / "execution_report.html"
+    timeline = run_dir / "execution_timeline.html"
+    dag = run_dir / "pipeline_dag.html"
+    if os.name == "nt":
+        distros = available_wsl_distros()
+        preferred = os.environ.get("ANTRADRISHTI_WSL_DISTRO", os.environ.get("ARGUT_WSL_DISTRO", "Ubuntu"))
+        distro = preferred if preferred in distros else next((d for d in distros if d != "docker-desktop"), "")
+        if not distro:
+            raise RuntimeError("Ubuntu WSL is not visible to AntraDrishti Studio. Start Studio from Ubuntu using studio/start-linux.sh.")
+        cmd = (
+            f"cd {shlex.quote(to_wsl_path(ROOT))} && source ./activate-linux.sh && "
+            f"trap '' HUP; exec nextflow -c config/wsl-stable.config run main.nf "
+            f"-profile conda -resume -params-file {shlex.quote(to_wsl_path(params_path))} "
+            f"-with-trace {shlex.quote(to_wsl_path(trace))} -with-report {shlex.quote(to_wsl_path(report))} "
+            f"-with-timeline {shlex.quote(to_wsl_path(timeline))} -with-dag {shlex.quote(to_wsl_path(dag))}"
+        )
+        return ["wsl.exe", "-d", distro, "--", "bash", "-lc", cmd]
+    cmd = (
+        f"cd {shlex.quote(str(ROOT))} && source ./activate-linux.sh && "
+        f"trap '' HUP; exec nextflow -c config/wsl-stable.config run main.nf "
+        f"-profile conda -resume -params-file {shlex.quote(str(params_path))} "
+        f"-with-trace {shlex.quote(str(trace))} -with-report {shlex.quote(str(report))} "
+        f"-with-timeline {shlex.quote(str(timeline))} -with-dag {shlex.quote(str(dag))}"
+    )
+    return ["bash", "-lc", cmd]
+
+
+def regenerate_report(results_dir: Path) -> str | None:
+    """Rebuild the Studio report after all Nextflow publishing has finished."""
+    results_dir.mkdir(parents=True, exist_ok=True)
+    command = [
+        sys.executable, str(ROOT / "bin" / "gmp_report.py"),
+        "--results", str(results_dir),
+        "--output", str(results_dir / "gut_microbiome_report.json"),
+        "--html", str(results_dir / "gut_microbiome_report.html"),
+        "--portable-html", str(results_dir / "gut_microbiome_report_portable.html"),
+    ]
+    try:
+        completed = subprocess.run(
+            command, cwd=str(ROOT), capture_output=True, text=True, timeout=120,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return str(exc)
+    if completed.returncode:
+        return (completed.stderr or completed.stdout or "report regeneration failed")[-2000:]
+    return None
+
+
+def monitor_run(run_id: str, process: subprocess.Popen[str], log_handle: Any) -> None:
+    exit_code = process.wait()
+    log_handle.close()
+    try:
+        state = read_state(run_id)
+        run_dir = RUNS / run_id
+        results_dir = run_dir / "results"
+
+        # A WSL host or detached runner can disappear immediately after
+        # Nextflow has published the final report, returning 137/143 to the
+        # Studio parent even though the workflow completed successfully.  The
+        # trace's FINAL_PROVENANCE_REPORT task is the authoritative completion
+        # boundary.  Give Nextflow a brief chance to flush the trace before
+        # classifying a non-zero runner exit.
+        completed = exit_code == 0
+        if not completed:
+            for _ in range(10):
+                if _trace_has_successful_final_report(run_dir):
+                    completed = True
+                    break
+                time.sleep(0.2)
+
+        report_error = regenerate_report(results_dir) if completed else None
+        state.update({
+            "status": "completed" if completed else "failed",
+            "exit_code": 0 if completed else exit_code,
+            "finished_at": utc_now(),
+        })
+        if completed and exit_code != 0:
+            state["runner_exit_code"] = exit_code
+            state.pop("interruption_reason", None)
+            warnings = state.setdefault("warnings", [])
+            warning = (
+                f"The workflow final report completed before the detached runner returned exit code "
+                f"{exit_code}; Studio verified the trace and preserved the run as completed."
+            )
+            if warning not in warnings:
+                warnings.append(warning)
+        if report_error:
+            state["report_refresh_error"] = report_error
+            state.setdefault("warnings", []).append(
+                "The analysis completed, but the final Studio report could not be refreshed."
+            )
+        report = results_dir / "gut_microbiome_report.html"
+        if report.exists():
+            state["report_url"] = f"/runs/{run_id}/report/gut_microbiome_report.html"
+        portable = results_dir / "gut_microbiome_report_portable.html"
+        if portable.exists():
+            state["portable_report_url"] = f"/runs/{run_id}/report/gut_microbiome_report_portable.html"
+        write_state(run_id, state)
+    finally:
+        with PROCESS_LOCK:
+            PROCESSES.pop(run_id, None)
+    if not completed:
+        schedule_automatic_recovery(run_id)
+
+
+def _pid_is_alive(pid: Any) -> bool:
+    """Return whether a saved PID is still the expected Nextflow process.
+
+    A Studio restart loses the in-memory Popen object.  The persisted PID lets
+    the API distinguish a genuinely active workflow from a stale RUNNING card.
+    Checking only PID existence is unsafe because Linux may reuse that number
+    for an unrelated process after an interrupted WSL session.
+    """
+    try:
+        value = int(pid)
+        if value <= 0:
+            return False
+        os.kill(value, 0)
+        cmdline = Path(f"/proc/{value}/cmdline")
+        if cmdline.is_file():
+            command = cmdline.read_bytes().replace(b"\0", b" ").decode("utf-8", errors="replace").lower()
+            return "nextflow" in command and "main.nf" in command
+        # Studio normally runs in Linux/WSL, where /proc is available. Keep a
+        # conservative fallback for direct Windows development tests.
+        return os.name == "nt"
+    except (TypeError, ValueError, OSError, ProcessLookupError):
+        return False
+
+
+def _trace_has_successful_final_report(run_dir: Path) -> bool:
+    trace = parse_trace(run_dir)
+    for task in trace.get("tasks", []):
+        process_name = str(task.get("process", ""))
+        task_name = str(task.get("name", ""))
+        status = str(task.get("status", "")).upper()
+        if (
+            "FINAL_PROVENANCE_REPORT" in f"{process_name} {task_name}"
+            and status in {"COMPLETED", "CACHED"}
+        ):
+            return True
+    return False
+
+
+def reconcile_run_state(run_id: str) -> dict[str, Any]:
+    """Repair stale RUNNING state after Studio, its terminal, or WSL stopped.
+
+    Nextflow cache is intentionally preserved.  An interrupted run becomes
+    resumable instead of remaining permanently stuck in the UI.
+    """
+    state = read_state(run_id)
+    run_dir = RUNS / run_id
+
+    # Repair runs that an older Studio monitor marked failed after receiving a
+    # runner signal even though Nextflow had already completed and traced the
+    # final report task.  This also upgrades existing run cards without a
+    # costly re-analysis.
+    if state.get("status") == "failed" and _trace_has_successful_final_report(run_dir):
+        original_exit_code = state.get("exit_code")
+        state.update({
+            "status": "completed",
+            "exit_code": 0,
+            "finished_at": state.get("finished_at") or utc_now(),
+        })
+        if original_exit_code not in {None, 0}:
+            state["runner_exit_code"] = original_exit_code
+        interruption_reason = state.pop("interruption_reason", None)
+        warnings = state.get("warnings")
+        if isinstance(warnings, list) and interruption_reason:
+            state["warnings"] = [warning for warning in warnings if warning != interruption_reason]
+        repair_warning = (
+            "Studio verified the completed final-report task in the execution trace and repaired "
+            "the earlier interrupted-run status; no re-analysis was required."
+        )
+        state.setdefault("warnings", [])
+        if repair_warning not in state["warnings"]:
+            state["warnings"].append(repair_warning)
+
+        results_dir = run_dir / "results"
+        if results_dir.is_dir() and any(results_dir.rglob("*")):
+            report_error = regenerate_report(results_dir)
+            if report_error:
+                state["report_refresh_error"] = report_error
+            else:
+                state.pop("report_refresh_error", None)
+            report = results_dir / "gut_microbiome_report.html"
+            portable = results_dir / "gut_microbiome_report_portable.html"
+            if report.is_file():
+                state["report_url"] = f"/runs/{run_id}/report/gut_microbiome_report.html"
+            if portable.is_file():
+                state["portable_report_url"] = f"/runs/{run_id}/report/gut_microbiome_report_portable.html"
+        write_state(run_id, state)
+        return state
+
+    if state.get("status") not in {"running", "starting"}:
+        return state
+    with PROCESS_LOCK:
+        active = PROCESSES.get(run_id)
+    if active is not None and active.poll() is None:
+        return state
+    if _pid_is_alive(state.get("pid")):
+        return state
+
+    completed = _trace_has_successful_final_report(run_dir)
+    state.update({
+        "status": "completed" if completed else "failed",
+        "exit_code": 0 if completed else (state.get("exit_code") if state.get("exit_code") is not None else 143),
+        "finished_at": state.get("finished_at") or utc_now(),
+    })
+    if not completed:
+        state["interruption_reason"] = (
+            "The saved workflow process is no longer running. It was interrupted outside "
+            "Nextflow (for example by WSL/terminal shutdown or SIGTERM). Cached tasks are safe; "
+            "use Resume failed run."
+        )
+        warnings = state.setdefault("warnings", [])
+        if state["interruption_reason"] not in warnings:
+            warnings.append(state["interruption_reason"])
+
+    results_dir = run_dir / "results"
+    if any(results_dir.rglob("*")):
+        report_error = regenerate_report(results_dir)
+        if report_error:
+            state["report_refresh_error"] = report_error
+        report = results_dir / "gut_microbiome_report.html"
+        portable = results_dir / "gut_microbiome_report_portable.html"
+        if report.is_file():
+            state["report_url"] = f"/runs/{run_id}/report/gut_microbiome_report.html"
+        if portable.is_file():
+            state["portable_report_url"] = f"/runs/{run_id}/report/gut_microbiome_report_portable.html"
+    write_state(run_id, state)
+    return state
+
+
+def launch_run(payload: dict[str, Any]) -> dict[str, Any]:
+    validation = validate_payload(payload, check_files=True)
+    if not validation["valid"]:
+        raise ValueError("\n".join(validation["issues"]))
+    base_id = safe_slug(str(payload.get("project_name", "analysis")))
+    run_id = f"{datetime.now():%Y%m%d-%H%M%S}-{base_id}"
+    run_dir = RUNS / run_id
+    run_dir.mkdir(parents=True)
+    write_csv(run_dir / "samplesheet.csv", SAMPLESHEET_FIELDS, validation["libraries"])
+    write_csv(run_dir / "metadata.csv", METADATA_FIELDS, validation["metadata"])
+    effective_payload = dict(payload)
+    effective_payload["analysis_mode"] = canonical_analysis_mode(payload.get("analysis_mode"))
+    effective_payload.update(validation.get("option_overrides", {}))
+    params = create_params(effective_payload, run_dir)
+    params_path = run_dir / "params.json"
+    params_path.write_text(json.dumps(params, indent=2), encoding="utf-8")
+    command = build_command(run_dir, params_path)
+    state = {
+        "id": run_id, "name": payload.get("project_name", run_id),
+        "analysis_mode": effective_payload["analysis_mode"], "status": "starting",
+        "created_at": utc_now(), "samples": len(validation["samples"]),
+        "libraries": len(validation["libraries"]), "warnings": validation["warnings"],
+        "option_overrides": validation.get("option_overrides", {}),
+        "command": command, "report_url": None, "portable_report_url": None,
+    }
+    write_state(run_id, state)
+    log_handle = (run_dir / "nextflow.log").open("w", encoding="utf-8", buffering=1)
+    creationflags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+    process = subprocess.Popen(
+        command, stdout=log_handle, stderr=subprocess.STDOUT, text=True,
+        stdin=subprocess.DEVNULL, cwd=str(ROOT), close_fds=True,
+        creationflags=creationflags, start_new_session=(os.name != "nt"),
+    )
+    state.update({"status": "running", "pid": process.pid, "started_at": utc_now()})
+    write_state(run_id, state)
+    with PROCESS_LOCK:
+        PROCESSES[run_id] = process
+    threading.Thread(target=monitor_run, args=(run_id, process, log_handle), daemon=True).start()
+    return state
+
+
+def resume_run(run_id: str) -> dict[str, Any]:
+    """Resume a failed Studio run in its original directory using Nextflow cache."""
+    state = reconcile_run_state(run_id)
+    if state.get("status") not in {"failed", "cancelled"}:
+        raise ValueError("Only a failed or cancelled analysis can be resumed.")
+    with PROCESS_LOCK:
+        active = PROCESSES.get(run_id)
+    if active and active.poll() is None:
+        raise ValueError("This analysis is already running.")
+
+    run_dir = RUNS / run_id
+    params_path = run_dir / "params.json"
+    if not params_path.is_file():
+        raise ValueError("The saved run parameters are missing; this analysis cannot be resumed.")
+    saved_params = json.loads(params_path.read_text(encoding="utf-8"))
+    if canonical_analysis_mode(saved_params.get("analysis_mode")) == COMBINED_PANEL_MODE:
+        target_strategy = str(saved_params.get("ion_target_strategy", "vendor")).strip() or "vendor"
+        target_results = str(saved_params.get("ion_target_results", "")).strip()
+        target_reference = str(saved_params.get("ion_target_reference", "")).strip()
+        target_metadata = str(saved_params.get("ion_target_reference_metadata", "")).strip()
+        if target_strategy != "16s_panel_screen" and not target_results and not (target_reference and target_metadata):
+            raise ValueError(
+                "This combined-panel run cannot be resumed unchanged: its saved configuration has no Target "
+                "Species mapping source. Start a corrected analysis with a compatible result "
+                "table or the kit-compatible reference FASTA plus metadata TSV."
+            )
+
+    # Nextflow cache and work products remain untouched. Only stale monitoring
+    # artifacts are removed so the resumed execution can write fresh versions.
+    for name in ("execution_trace.tsv", "execution_report.html", "execution_timeline.html", "execution_dag.html"):
+        (run_dir / name).unlink(missing_ok=True)
+
+    command = build_command(run_dir, params_path)
+    log_handle = (run_dir / "nextflow.log").open("a", encoding="utf-8", buffering=1)
+    log_handle.write(f"\n\n--- AntraDrishti Studio resume {utc_now()} ---\n")
+    creationflags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+    try:
+        process = subprocess.Popen(
+            command, stdout=log_handle, stderr=subprocess.STDOUT, text=True,
+            stdin=subprocess.DEVNULL, cwd=str(ROOT), close_fds=True,
+            creationflags=creationflags, start_new_session=(os.name != "nt"),
+        )
+    except Exception:
+        log_handle.close()
+        raise
+
+    state.update({
+        "status": "running", "pid": process.pid, "started_at": utc_now(),
+        "exit_code": None, "finished_at": None, "command": command,
+        "resume_count": int(state.get("resume_count", 0)) + 1,
+    })
+    state.pop("report_refresh_error", None)
+    write_state(run_id, state)
+    with PROCESS_LOCK:
+        PROCESSES[run_id] = process
+    threading.Thread(target=monitor_run, args=(run_id, process, log_handle), daemon=True).start()
+    return state
+
+
+def recovery_state(run_id: str, *, refresh: bool = False, use_ai: bool = True) -> dict[str, Any]:
+    """Return a cached, privacy-redacted diagnosis for a failed Studio run."""
+    state = read_state(run_id)
+    run_dir = RUNS / run_id
+    log_path = run_dir / "nextflow.log"
+    log_text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
+    attempts = int(state.get("recovery_attempts", 0))
+    stat = log_path.stat() if log_path.exists() else None
+    signature = f"{stat.st_size if stat else 0}:{stat.st_mtime_ns if stat else 0}:{attempts}"
+    cache_path = run_dir / "recovery_diagnosis.json"
+    if not refresh and cache_path.exists():
+        try:
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            if cached.get("signature") == signature:
+                return cached
+        except (OSError, ValueError):
+            pass
+
+    result = diagnose_failure(log_text, attempts, use_ai=use_ai)
+    result.update({
+        "run_id": run_id,
+        "run_status": state.get("status"),
+        "signature": signature,
+        "automatic_execution": "Only whitelisted transient retries can run without approval.",
+    })
+    cache_path.write_text(json.dumps(result, indent=2), encoding="utf-8")
+    return result
+
+
+def execute_recovery_action(run_id: str, action_id: str, approved: bool = False) -> dict[str, Any]:
+    """Execute one policy-whitelisted recovery action and preserve an audit record."""
+    state = read_state(run_id)
+    if state.get("status") not in {"failed", "cancelled"}:
+        raise ValueError("Recovery is available only for a failed or cancelled analysis.")
+    attempts = int(state.get("recovery_attempts", 0))
+    if attempts >= MAX_RECOVERY_ATTEMPTS:
+        raise ValueError("The supervised recovery limit has been reached; manual review is required.")
+
+    diagnosis = recovery_state(run_id, refresh=True, use_ai=False)
+    action = next((item for item in diagnosis.get("actions", []) if item.get("id") == action_id), None)
+    if not action:
+        raise ValueError("That recovery action is not permitted for this failure.")
+    permission = action.get("permission")
+    if permission == "manual":
+        raise ValueError("This failure is intentionally blocked from automatic modification; review the diagnostic details.")
+    if permission == "approval_required" and not approved:
+        raise ValueError("Explicit approval is required before changing the saved run settings.")
+
+    run_dir = RUNS / run_id
+    event: dict[str, Any] = {
+        "event": "recovery_action",
+        "classification": diagnosis.get("classification"),
+        "action_id": action_id,
+        "permission": permission,
+        "user_approved": bool(approved),
+        "attempt": attempts + 1,
+        "changes_scientific_result": bool(action.get("changes_scientific_result")),
+    }
+    if action_id == "fit_memory_and_resume":
+        params_path = run_dir / "params.json"
+        if not params_path.is_file():
+            raise ValueError("The saved run parameters are missing.")
+        params = json.loads(params_path.read_text(encoding="utf-8"))
+        patch = recovery_memory_patch(params)
+        backup = run_dir / f"params.before-recovery-{attempts + 1}.json"
+        shutil.copy2(params_path, backup)
+        before = {key: params.get(key) for key in patch}
+        params.update(patch)
+        params_path.write_text(json.dumps(params, indent=2), encoding="utf-8")
+        event.update({"parameter_before": before, "parameter_after": patch, "backup": backup.name})
+    elif action_id != "resume_cached":
+        raise ValueError("The proposed action is explanatory only and cannot be executed by the recovery agent.")
+
+    state["recovery_attempts"] = attempts + 1
+    state["last_recovery_action"] = action_id
+    state["last_recovery_at"] = utc_now()
+    state.pop("auto_recovery_scheduled", None)
+    write_state(run_id, state)
+    append_recovery_audit(run_dir, event)
+    (run_dir / "recovery_diagnosis.json").unlink(missing_ok=True)
+    return resume_run(run_id)
+
+
+def schedule_automatic_recovery(run_id: str) -> None:
+    """Schedule only deterministic, non-scientific transient retries."""
+    try:
+        state = read_state(run_id)
+        log_path = RUNS / run_id / "nextflow.log"
+        log_text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
+        diagnosis = diagnose_failure(log_text, int(state.get("recovery_attempts", 0)), use_ai=False)
+        action = next((item for item in diagnosis.get("actions", []) if item.get("permission") == "automatic"), None)
+        if not action or action.get("changes_scientific_result"):
+            return
+        if int(state.get("recovery_attempts", 0)) >= MAX_RECOVERY_ATTEMPTS:
+            return
+        state["auto_recovery_scheduled"] = True
+        write_state(run_id, state)
+
+        def retry() -> None:
+            try:
+                execute_recovery_action(run_id, str(action["id"]), approved=False)
+            except Exception as exc:
+                append_recovery_audit(RUNS / run_id, {
+                    "event": "automatic_recovery_failed",
+                    "action_id": action.get("id"),
+                    "error": str(exc),
+                })
+
+        timer = threading.Timer(3.0, retry)
+        timer.daemon = True
+        timer.start()
+    except Exception as exc:
+        append_recovery_audit(RUNS / run_id, {"event": "diagnosis_failed", "error": str(exc)})
+
+
+def parse_trace(run_dir: Path) -> dict[str, Any]:
+    path = run_dir / "execution_trace.tsv"
+    if not path.exists():
+        return {"completed": 0, "failed": 0, "cached": 0, "tasks": []}
+    try:
+        with path.open(encoding="utf-8", errors="replace") as handle:
+            rows = list(csv.DictReader(handle, delimiter="\t"))
+        tasks = []
+        counts = {"completed": 0, "failed": 0, "cached": 0}
+        for row in rows[-100:]:
+            status = str(row.get("status", "")).upper()
+            if status == "COMPLETED": counts["completed"] += 1
+            elif status == "CACHED": counts["cached"] += 1
+            elif status: counts["failed"] += 1
+            # Nextflow's default trace schema uses only ``name``; custom trace
+            # profiles may also provide ``process``.  Preserve a useful
+            # process label and make completion detection work with both.
+            process_label = str(row.get("process", "") or row.get("name", ""))
+            task_label = str(row.get("name", ""))
+            for source, replacement in (
+                ("ION_AMPLISEQ", "COMBINED_PANEL"),
+                ("ION_16S", "PANEL_16S"),
+                ("ION_TARGET", "TARGET_PANEL"),
+                ("Ion " + "AmpliSeq", "Combined panel"),
+                ("Ion " + "Target Species", "Target Species"),
+            ):
+                process_label = process_label.replace(source, replacement)
+                task_label = task_label.replace(source, replacement)
+            tasks.append({
+                "process": process_label, "name": task_label,
+                "status": status, "duration": row.get("duration", ""),
+                "realtime": row.get("realtime", ""), "memory": row.get("peak_rss", ""),
+            })
+        return {**counts, "tasks": tasks}
+    except Exception:
+        return {"completed": 0, "failed": 0, "cached": 0, "tasks": []}
+
+
+_ANSI_OSC_RE = re.compile(r"\x1b\][^\x07]*(?:\x07|\x1b\\)")
+_ANSI_CSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def _tail_text(path: Path, max_bytes: int = 1_500_000) -> str:
+    """Read enough of a live Nextflow log to contain its latest task snapshot."""
+    if not path.exists():
+        return ""
+    try:
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - max_bytes))
+            return handle.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def parse_nextflow_progress(
+    run_dir: Path,
+    status: str,
+    trace: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return task-unit progress from Nextflow's most recent console snapshot.
+
+    A process may contain many sample tasks (for example ``8 of 10``), so the
+    numerator and denominator are summed instead of treating every process as
+    one item. Processes waiting for an upstream channel are retained as one
+    planned unit, and Nextflow's hidden waiting-process count is included.
+    """
+    normalized_status = str(status or "").lower()
+    log_text = _tail_text(run_dir / "nextflow.log")
+    log_text = _ANSI_CSI_RE.sub("", _ANSI_OSC_RE.sub("", log_text))
+    markers = [match.start() for match in re.finditer(r"(?m)^executor\s*>", log_text)]
+    snapshot = log_text[markers[-1]:] if markers else ""
+
+    completed_units = 0
+    total_units = 0
+    visible_processes = 0
+    waiting_processes = 0
+    for raw_line in snapshot.splitlines():
+        line = raw_line.strip()
+        if re.match(r"^\[[^\]]+\]\s+", line):
+            visible_processes += 1
+            count_match = re.search(r"\|\s*(\d+)\s+of\s+(\d+)", line)
+            if count_match:
+                completed = int(count_match.group(1))
+                planned = max(int(count_match.group(2)), completed)
+                completed_units += completed
+                total_units += planned
+            else:
+                # A dash is Nextflow's representation of a declared process
+                # that has not received a task yet.
+                total_units += 1
+            continue
+        waiting_match = re.search(r"Plus\s+(\d+)\s+more\s+process(?:es)?\s+waiting", line, re.I)
+        if waiting_match:
+            waiting_processes = int(waiting_match.group(1))
+
+    total_units += waiting_processes
+    source = "nextflow_console"
+    estimated = False
+    if total_units == 0:
+        trace = trace or parse_trace(run_dir)
+        completed_units = int(trace.get("completed", 0)) + int(trace.get("cached", 0))
+        observed = len(trace.get("tasks", []))
+        if normalized_status in {"running", "starting"}:
+            # A trace contains only terminal tasks. Preserve one unfinished
+            # unit so an active workflow is never reported as 100% complete.
+            total_units = max(observed, completed_units + 1)
+        else:
+            total_units = max(observed, completed_units)
+        source = "execution_trace"
+        estimated = normalized_status in {"running", "starting"}
+
+    if normalized_status == "completed":
+        percent = 100.0
+        completed_units = max(completed_units, total_units)
+    elif total_units:
+        percent = round(min(99.9, 100.0 * completed_units / total_units), 1)
+    else:
+        percent = 0.0
+
+    return {
+        "percent": percent,
+        "completed_units": completed_units,
+        "total_units": total_units,
+        "visible_processes": visible_processes,
+        "waiting_processes": waiting_processes,
+        "source": source,
+        "estimated": estimated,
+    }
+
+
+def enriched_state(run_id: str) -> dict[str, Any]:
+    state = reconcile_run_state(run_id)
+    run_dir = RUNS / run_id
+    state["trace"] = parse_trace(run_dir)
+    state["progress"] = parse_nextflow_progress(run_dir, str(state.get("status", "")), state["trace"])
+    log_path = run_dir / "nextflow.log"
+    if log_path.exists():
+        state["log_tail"] = "\n".join(log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-80:])
+    if state.get("status") in {"failed", "cancelled"}:
+        state["recovery"] = recovery_state(run_id)
+    return state
+
+
+def list_runs() -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    if RUNS.exists():
+        for path in RUNS.glob("*/run.json"):
+            try:
+                item = reconcile_run_state(path.parent.name)
+                item["progress"] = parse_nextflow_progress(
+                    path.parent, str(item.get("status", "")), parse_trace(path.parent)
+                )
+                found.append(item)
+            except Exception:
+                pass
+    results_root = ROOT / "results"
+    if results_root.exists():
+        for report in results_root.glob("*/gut_microbiome_report.html"):
+            name = report.parent.name
+            found.append({
+                "id": f"existing-{safe_slug(name)}", "name": name, "analysis_mode": "existing result",
+                "status": "completed", "samples": None, "libraries": None,
+                "created_at": datetime.fromtimestamp(report.stat().st_mtime, timezone.utc).isoformat(timespec="seconds"),
+                "report_url": f"/reports/{urllib.parse.quote(name)}/gut_microbiome_report.html",
+                "portable_report_url": (
+                    f"/reports/{urllib.parse.quote(name)}/gut_microbiome_report_portable.html"
+                    if (report.parent / "gut_microbiome_report_portable.html").is_file() else None
+                ),
+            })
+    found.sort(key=lambda item: item.get("created_at", ""), reverse=True)
+    return found
+
+
+def directory_size(path: Path) -> int:
+    total = 0
+    for item in path.rglob("*"):
+        try:
+            if item.is_file() and not item.is_symlink():
+                total += item.stat().st_size
+        except OSError:
+            pass
+    return total
+
+
+def trash_state() -> dict[str, Any]:
+    items: list[dict[str, Any]] = []
+    if TRASH.exists():
+        for manifest_path in TRASH.glob("*/trash.json"):
+            try:
+                items.append(json.loads(manifest_path.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                pass
+    items.sort(key=lambda item: item.get("deleted_at", ""), reverse=True)
+    return {"items": items, "count": len(items), "bytes": sum(int(item.get("bytes", 0)) for item in items)}
+
+
+def _existing_result(run_id: str) -> Path | None:
+    results_root = ROOT / "results"
+    if not results_root.exists():
+        return None
+    matches = [
+        report.parent for report in results_root.glob("*/gut_microbiome_report.html")
+        if f"existing-{safe_slug(report.parent.name)}" == run_id
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def trash_run(run_id: str) -> dict[str, Any]:
+    """Move a completed/failed run to reversible Studio trash."""
+    with PROCESS_LOCK:
+        active = PROCESSES.get(run_id)
+    if active and active.poll() is None:
+        raise ValueError("Cancel the running analysis before removing it.")
+
+    if run_id.startswith("existing-"):
+        source = _existing_result(run_id)
+        if source is None:
+            raise FileNotFoundError(run_id)
+        kind = "existing_result"
+        relative = source.name
+        name = source.name
+    else:
+        source = safe_child(RUNS, run_id)
+        if source is None or source.parent != RUNS.resolve() or not source.is_dir():
+            raise FileNotFoundError(run_id)
+        state = read_state(run_id)
+        if state.get("status") in {"running", "starting"}:
+            raise ValueError("Cancel the running analysis before removing it.")
+        kind = "studio_run"
+        relative = run_id
+        name = str(state.get("name") or run_id)
+
+    token = f"{datetime.now():%Y%m%d-%H%M%S-%f}-{safe_slug(run_id)}"
+    entry = TRASH / token
+    entry.mkdir(parents=True, exist_ok=False)
+    manifest = {
+        "token": token, "run_id": run_id, "name": name, "kind": kind,
+        "relative": relative, "deleted_at": utc_now(), "bytes": directory_size(source),
+    }
+    try:
+        shutil.move(str(source), str(entry / "payload"))
+        (entry / "trash.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    except Exception:
+        if (entry / "payload").exists() and not source.exists():
+            shutil.move(str(entry / "payload"), str(source))
+        shutil.rmtree(entry, ignore_errors=True)
+        raise
+    return manifest
+
+
+def restore_trashed(token: str) -> dict[str, Any]:
+    entry = safe_child(TRASH, token)
+    if entry is None or entry.parent != TRASH.resolve() or not entry.is_dir():
+        raise FileNotFoundError(token)
+    manifest = json.loads((entry / "trash.json").read_text(encoding="utf-8"))
+    if manifest.get("token") != token:
+        raise ValueError("Trash record is invalid.")
+    if manifest.get("kind") == "studio_run":
+        destination = safe_child(RUNS, str(manifest.get("relative", "")))
+        allowed_parent = RUNS.resolve()
+    elif manifest.get("kind") == "existing_result":
+        destination = safe_child(ROOT / "results", str(manifest.get("relative", "")))
+        allowed_parent = (ROOT / "results").resolve()
+    else:
+        raise ValueError("Trash record has an unsupported run type.")
+    if destination is None or destination.parent != allowed_parent:
+        raise ValueError("Trash restore destination is unsafe.")
+    if destination.exists():
+        raise ValueError("A run with this identifier already exists.")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(entry / "payload"), str(destination))
+    (entry / "trash.json").unlink()
+    entry.rmdir()
+    return manifest
+
+
+def empty_trash() -> dict[str, Any]:
+    summary = trash_state()
+    if TRASH.exists():
+        for entry in list(TRASH.iterdir()):
+            candidate = safe_child(TRASH, entry.name)
+            if candidate is not None and candidate.parent == TRASH.resolve() and candidate.is_dir():
+                shutil.rmtree(candidate)
+    return {"deleted": summary["count"], "bytes_reclaimed": summary["bytes"]}
+
+
+def download_state_path(download_id: str) -> Path:
+    return DOWNLOADS / download_id / "download.json"
+
+
+def write_download_state(download_id: str, state: dict[str, Any]) -> None:
+    path = download_state_path(download_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    temp.replace(path)
+
+
+def read_download_state(download_id: str) -> dict[str, Any]:
+    path = download_state_path(download_id)
+    if not path.exists():
+        raise FileNotFoundError(download_id)
+    state = json.loads(path.read_text(encoding="utf-8"))
+    log_path = path.parent / "download.log"
+    log_text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
+    state["log_tail"] = "\n".join(log_text.splitlines()[-60:])
+    state["completed_files"] = len(re.findall(r"^\[complete\]|^\[verified\]", log_text, flags=re.MULTILINE))
+    match = re.search(r"ENA resolved (\d+) FASTQ file", log_text)
+    state["total_files"] = int(match.group(1)) if match else 0
+    paths_file = Path(state["output_dir"]) / "paths-for-studio.txt"
+    if state.get("status") == "completed" and paths_file.exists():
+        state["paths"] = [line.strip() for line in paths_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return state
+
+
+def monitor_download(download_id: str, process: subprocess.Popen[str], log_handle: Any) -> None:
+    exit_code = process.wait()
+    log_handle.close()
+    try:
+        state = json.loads(download_state_path(download_id).read_text(encoding="utf-8"))
+        state.update({
+            "status": "completed" if exit_code == 0 else "failed",
+            "exit_code": exit_code, "finished_at": utc_now(),
+        })
+        write_download_state(download_id, state)
+    finally:
+        with PROCESS_LOCK:
+            DOWNLOAD_PROCESSES.pop(download_id, None)
+
+
+def launch_accession_download(payload: dict[str, Any]) -> dict[str, Any]:
+    raw_accessions = payload.get("accessions") or []
+    if isinstance(raw_accessions, str):
+        raw_accessions = raw_accessions.splitlines()
+    accessions = [str(value).strip().upper() for value in raw_accessions if str(value).strip()]
+    invalid = [value for value in accessions if not re.fullmatch(r"(?:SRR|ERR|DRR)\d+", value)]
+    if not accessions:
+        raise ValueError("Enter at least one SRR, ERR or DRR run accession.")
+    if invalid:
+        raise ValueError("Invalid run accessions: " + ", ".join(invalid))
+    if len(accessions) != len(set(accessions)):
+        raise ValueError("Remove duplicate run accessions.")
+    project = safe_slug(str(payload.get("project_name") or "public-import"))
+    download_id = f"{datetime.now():%Y%m%d-%H%M%S}-{project}"
+    output_dir = ROOT / "project_input" / "public_imports" / project
+    output_dir.mkdir(parents=True, exist_ok=True)
+    job_dir = DOWNLOADS / download_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    accessions_file = job_dir / "accessions.txt"
+    accessions_file.write_text("\n".join(accessions) + "\n", encoding="utf-8")
+    command = [
+        sys.executable, str(ROOT / "bin" / "gmp_ena_download.py"),
+        "--accessions-file", str(accessions_file), "--output", str(output_dir),
+        "--workers", str(max(1, min(int(payload.get("workers", 3)), 6))),
+    ]
+    state = {
+        "id": download_id, "project_name": project, "status": "starting",
+        "created_at": utc_now(), "accessions": accessions, "output_dir": str(output_dir),
+    }
+    write_download_state(download_id, state)
+    log_handle = (job_dir / "download.log").open("w", encoding="utf-8", buffering=1)
+    process = subprocess.Popen(
+        command, stdout=log_handle, stderr=subprocess.STDOUT, text=True,
+        cwd=str(ROOT), start_new_session=(os.name != "nt"),
+        creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0),
+    )
+    state.update({"status": "running", "pid": process.pid, "started_at": utc_now()})
+    write_download_state(download_id, state)
+    with PROCESS_LOCK:
+        DOWNLOAD_PROCESSES[download_id] = process
+    threading.Thread(target=monitor_download, args=(download_id, process, log_handle), daemon=True).start()
+    return state
+
+
+def safe_child(base: Path, relative: str) -> Path | None:
+    try:
+        candidate = (base / urllib.parse.unquote(relative)).resolve()
+        candidate.relative_to(base.resolve())
+        return candidate
+    except Exception:
+        return None
+
+
+MIME = {
+    ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8", ".json": "application/json",
+    ".csv": "text/csv; charset=utf-8", ".tsv": "text/tab-separated-values; charset=utf-8",
+    ".svg": "image/svg+xml", ".png": "image/png", ".pdf": "application/pdf",
+    ".zip": "application/zip", ".gz": "application/gzip", ".qzv": "application/zip",
+}
+UPLOAD_SUFFIXES = (".fastq.gz", ".fq.gz", ".fasta.gz", ".fa.gz", ".fastq", ".fq", ".fasta", ".fa", ".bam")
+TABLE_UPLOAD_SUFFIXES = (".csv", ".tsv", ".txt", ".xlsx", ".xls")
+
+
+class StudioHandler(BaseHTTPRequestHandler):
+    server_version = "AntraDrishtiStudio/0.7.1"
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        print(f"[{self.log_date_time_string()}] {fmt % args}")
+
+    def send_json(self, value: Any, status: int = 200) -> None:
+        data = json.dumps(value, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def read_json(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length", "0"))
+        if length > 2_000_000:
+            raise ValueError("Request is too large.")
+        return json.loads(self.rfile.read(length) or b"{}")
+
+    def receive_upload(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        query = urllib.parse.parse_qs(parsed.query)
+        original = urllib.parse.unquote((query.get("name") or [""])[0])
+        project = safe_slug((query.get("project") or ["studio-import"])[0])
+        kind = (query.get("kind") or ["sequence"])[0]
+        filename = Path(original.replace("\\", "/")).name
+        if not filename or filename in {".", ".."}:
+            raise ValueError("The selected file has no valid name.")
+        allowed_suffixes = TABLE_UPLOAD_SUFFIXES if kind == "table" else UPLOAD_SUFFIXES
+        if kind not in {"sequence", "table"}:
+            raise ValueError("Unsupported upload type.")
+        if not filename.lower().endswith(allowed_suffixes):
+            raise ValueError(f"Unsupported {'table' if kind == 'table' else 'sequence'} file: {filename}")
+        length = int(self.headers.get("Content-Length", "0"))
+        if length <= 0:
+            raise ValueError(f"Selected file is empty: {filename}")
+        upload_dir = ROOT / "project_input" / ("studio_tables" if kind == "table" else "studio_uploads") / project
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        if shutil.disk_usage(upload_dir).free < length * 1.02:
+            raise ValueError("Insufficient free disk space for this file.")
+        destination = upload_dir / filename
+        part = destination.with_suffix(destination.suffix + ".part")
+        remaining = length
+        with part.open("wb") as handle:
+            while remaining:
+                block = self.rfile.read(min(8 * 1024 * 1024, remaining))
+                if not block:
+                    raise ConnectionError("Upload ended before the complete file was received.")
+                handle.write(block)
+                remaining -= len(block)
+        part.replace(destination)
+        self.send_json({
+            "name": filename, "bytes": length, "path": str(destination.resolve()),
+            "message": "File copied into the AntraDrishti project workspace.",
+        }, 201)
+
+    def send_file(self, path: Path) -> None:
+        if not path.is_file():
+            self.send_error(404)
+            return
+        data = path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", MIME.get(path.suffix.lower(), "application/octet-stream"))
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        try:
+            if path == "/api/health":
+                distros = available_wsl_distros()
+                self.send_json({
+                    "status": "ok", "version": "0.7.1", "root": str(ROOT),
+                    "features": ["resume_run", "stale_run_reconciliation", "trash_runs", "mock_community_quality", "ancombc2", "smart_metadata", "supervised_recovery", "optional_ai_diagnostics"],
+                    "platform": os.name, "nextflow": bool(shutil.which("nextflow")),
+                    "wsl_distros": distros,
+                    "recovery": {
+                        "enabled": True,
+                        "ai_enabled": recovery_ai_enabled(),
+                        "max_attempts": MAX_RECOVERY_ATTEMPTS,
+                        "arbitrary_commands_allowed": False,
+                    },
+                })
+            elif path == "/api/config":
+                classifier = ROOT / "references" / "silva_classifier.qza"
+                ion_reference = ROOT / "references" / "ion_target_species" / "Microbiome_health_panel_reference.fasta"
+                ion_metadata = ROOT / "references" / "ion_target_species" / "target_reference_metadata.tsv"
+                ion_function_database = ROOT / "references" / "ion_target_function" / "target_function_reference.tsv"
+                self.send_json({
+                    "modes": sorted(PUBLIC_MODES), "root": str(ROOT),
+                    "defaults": {
+                        "silva_classifier": str(classifier) if classifier.exists() else "",
+                        "ion_target_reference": str(ion_reference) if ion_reference.exists() else "",
+                        "ion_target_reference_metadata": str(ion_metadata) if ion_metadata.exists() else "",
+                        "ion_target_function_database": str(ion_function_database) if ion_function_database.exists() else "",
+                        "database_manifest": str(ROOT / "config" / "databases.yml"),
+                        "memory_low": "4 GB", "memory_medium": "16 GB", "memory_high": "20 GB",
+                    },
+                })
+            elif path == "/api/runs":
+                self.send_json({"runs": list_runs()})
+            elif path == "/api/trash":
+                self.send_json(trash_state())
+            elif re.fullmatch(r"/api/downloads/[A-Za-z0-9._-]+", path):
+                download_id = path.rsplit("/", 1)[-1]
+                self.send_json(read_download_state(download_id))
+            elif re.fullmatch(r"/api/runs/[A-Za-z0-9._-]+/recovery", path):
+                run_id = path.split("/")[-2]
+                self.send_json(recovery_state(run_id))
+            elif re.fullmatch(r"/api/runs/[A-Za-z0-9._-]+", path):
+                run_id = path.rsplit("/", 1)[-1]
+                self.send_json(enriched_state(run_id))
+            elif path.startswith("/reports/"):
+                self.send_file(safe_child(ROOT / "results", path[len("/reports/"):]) or Path("__invalid__"))
+            elif re.match(r"^/runs/[A-Za-z0-9._-]+/report/", path):
+                parts = path.split("/", 4)
+                run_id, relative = parts[2], parts[4]
+                self.send_file(safe_child(RUNS / run_id / "results", relative) or Path("__invalid__"))
+            elif path in {"/", "/index.html"}:
+                self.send_file(STATIC / "index.html")
+            elif path.startswith("/static/"):
+                self.send_file(safe_child(STATIC, path[len("/static/"):]) or Path("__invalid__"))
+            else:
+                self.send_error(404)
+        except FileNotFoundError:
+            self.send_json({"error": "Run not found"}, 404)
+        except Exception as exc:
+            self.send_json({"error": str(exc)}, 500)
+
+    def do_POST(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        try:
+            payload = self.read_json()
+            if parsed.path == "/api/validate":
+                self.send_json(validate_payload(payload, check_files=True))
+            elif parsed.path == "/api/metadata/import":
+                table = native_path(str(payload.get("path", ""))).resolve()
+                if not table.is_file() or not table.name.lower().endswith(TABLE_UPLOAD_SUFFIXES):
+                    raise ValueError("Select a readable CSV, TSV, XLSX or XLS metadata file.")
+                files = payload.get("sequence_files") or []
+                if not isinstance(files, list) or not files:
+                    raise ValueError("Detect or select sequence files before importing metadata.")
+                self.send_json(import_metadata(table, files, str(payload.get("analysis_mode", ""))))
+            elif parsed.path == "/api/detect-primers":
+                self.send_json(detect_primers(payload))
+            elif parsed.path == "/api/downloads":
+                self.send_json(launch_accession_download(payload), 201)
+            elif parsed.path == "/api/runs":
+                self.send_json(launch_run(payload), 201)
+            elif re.fullmatch(r"/api/runs/[A-Za-z0-9._-]+/resume", parsed.path):
+                run_id = parsed.path.split("/")[-2]
+                self.send_json(resume_run(run_id))
+            elif re.fullmatch(r"/api/runs/[A-Za-z0-9._-]+/recovery", parsed.path):
+                run_id = parsed.path.split("/")[-2]
+                self.send_json(execute_recovery_action(
+                    run_id,
+                    str(payload.get("action_id", "")),
+                    approved=bool(payload.get("approved", False)),
+                ))
+            elif re.fullmatch(r"/api/runs/[A-Za-z0-9._-]+/trash", parsed.path):
+                run_id = parsed.path.split("/")[-2]
+                self.send_json(trash_run(run_id))
+            elif re.fullmatch(r"/api/trash/[A-Za-z0-9._-]+/restore", parsed.path):
+                token = parsed.path.split("/")[-2]
+                self.send_json(restore_trashed(token))
+            elif re.fullmatch(r"/api/runs/[A-Za-z0-9._-]+/cancel", parsed.path):
+                run_id = parsed.path.split("/")[-2]
+                with PROCESS_LOCK:
+                    process = PROCESSES.get(run_id)
+                if not process or process.poll() is not None:
+                    self.send_json({"error": "Run is not active"}, 409)
+                    return
+                if os.name == "nt":
+                    process.send_signal(signal.CTRL_BREAK_EVENT)
+                else:
+                    os.killpg(process.pid, signal.SIGTERM)
+                self.send_json({"status": "cancelling"})
+            else:
+                self.send_error(404)
+        except ValueError as exc:
+            self.send_json({"error": str(exc)}, 400)
+        except FileNotFoundError:
+            self.send_json({"error": "Run or trash item not found"}, 404)
+        except Exception as exc:
+            traceback.print_exc()
+            self.send_json({"error": str(exc)}, 500)
+
+    def do_DELETE(self) -> None:
+        try:
+            if urllib.parse.urlparse(self.path).path == "/api/trash":
+                self.send_json(empty_trash())
+            else:
+                self.send_error(404)
+        except Exception as exc:
+            traceback.print_exc()
+            self.send_json({"error": str(exc)}, 500)
+
+    def do_PUT(self) -> None:
+        try:
+            if urllib.parse.urlparse(self.path).path == "/api/uploads":
+                self.receive_upload()
+            else:
+                self.send_error(404)
+        except ValueError as exc:
+            self.send_json({"error": str(exc)}, 400)
+        except Exception as exc:
+            traceback.print_exc()
+            self.send_json({"error": str(exc)}, 500)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="AntraDrishti Studio local web application")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8080)
+    args = parser.parse_args()
+    RUNS.mkdir(parents=True, exist_ok=True)
+    server = ThreadingHTTPServer((args.host, args.port), StudioHandler)
+    print(f"AntraDrishti Studio ready at http://{args.host}:{args.port}", flush=True)
+    print(f"Pipeline root: {ROOT}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

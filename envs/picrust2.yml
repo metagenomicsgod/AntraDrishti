@@ -1,0 +1,6 @@
+name: gmp-picrust2
+channels: [conda-forge, bioconda]
+dependencies:
+  - picrust2=2.6.3
+  - unzip
+

@@ -1,0 +1,89 @@
+# Nextflow, analysis outputs, and local caches
+.nextflow/
+.nextflow.log*
+work/
+results/
+*_results/
+preview_*/
+smoke_results/
+conda_smoke_results*/
+database_readiness/
+
+# Local inputs, Studio state, and laboratory validation records
+project_input/
+studio-data/
+validation_package/
+ASM_Microbe_*_Abstract_*.md
+*.log
+.studio.pid
+
+# Downloaded or locally constructed reference databases are never published.
+# Only documentation and the small public reporting catalogues are included.
+references/*
+!references/README.md
+!references/ion_target_species/
+references/ion_target_species/*
+!references/ion_target_species/README.md
+!references/ion_target_species/panel_species.tsv
+!references/ion_target_species/panel_species_context.tsv
+!references/ion_target_species/panel_species_references.tsv
+!references/ion_target_function/
+references/ion_target_function/*
+!references/ion_target_function/README.md
+!references/ion_target_function/target_function_reference.example.tsv
+
+# Sequence data and binary bioinformatics artifacts. Synthetic fixtures used by
+# the test suite are explicitly allowed below.
+*.fastq
+*.fastq.gz
+*.fq
+*.fq.gz
+*.fasta
+*.fasta.gz
+*.fa
+*.fa.gz
+*.bam
+*.bai
+*.cram
+*.crai
+*.qza
+*.qzv
+!tests/smoke/reads.fastq
+!tests/functional/**/reads/*.fastq.gz
+
+# Generated test products and machine-specific diagnostics
+tests/**/results/
+tests/**/validation/
+tests/.tmp/
+tests/tmp/
+tests/diagnostics/
+tests/database-readiness-placeholder/
+tests/generated-ion-template/
+tests/smoke/*-environment/
+tests/smoke/*-readiness/
+tests/smoke/ion-target-reference/
+tests/smoke/validation-output/
+tests/smoke/diversity_export_generated.js
+
+# Retired analysis mode retained only in local historical workspaces
+templates/examples/shotgun/
+
+# Python, editors, operating systems, and local secrets
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

@@ -1,0 +1,2 @@
+primer_forward=ACGTACGTACGTACGTA
+primer_reverse=TGCATGCATGCATGCAT

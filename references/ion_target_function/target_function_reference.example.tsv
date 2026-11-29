@@ -1,0 +1,2 @@
+species	feature_type	feature_id	feature_name	weight	direction	source	source_version	evidence_level	reference_id
+Example species	KO	K00001	Example enzyme	1	potential	example	0	illustrative-only	EXAMPLE_001

@@ -1,0 +1,25 @@
+* text=auto
+
+# POSIX and workflow sources must retain LF endings.
+*.sh text eol=lf
+*.nf text eol=lf
+*.py text eol=lf
+*.R text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.tsv text eol=lf
+*.csv text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.js text eol=lf
+
+# Native Windows launchers use Windows line endings.
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+
+# Compressed fixtures and bioinformatics artifacts are binary.
+*.gz binary
+*.qza binary
+*.qzv binary

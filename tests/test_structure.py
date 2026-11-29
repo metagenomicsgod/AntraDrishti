@@ -1,0 +1,261 @@
+import json
+import re
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class PipelineStructureTests(unittest.TestCase):
+    def test_all_local_includes_exist(self):
+        missing = []
+        for source in [ROOT / "main.nf", *ROOT.glob("workflows/*.nf")]:
+            text = source.read_text(encoding="utf-8")
+            for relative in re.findall(r"from\s+['\"]([^'\"]+)['\"]", text):
+                target = (source.parent / relative).with_suffix(".nf")
+                if not target.exists():
+                    missing.append(f"{source.relative_to(ROOT)} -> {target}")
+        self.assertEqual(missing, [])
+
+    def test_nextflow_parameters_are_declared(self):
+        config = (ROOT / "nextflow.config").read_text(encoding="utf-8")
+        declared = set(re.findall(r"params\.([A-Za-z0-9_]+)\s*=", config))
+        used = set()
+        for source in [ROOT / "main.nf", *ROOT.glob("workflows/*.nf"), *ROOT.glob("modules/**/*.nf")]:
+            used.update(re.findall(r"params\.([A-Za-z0-9_]+)", source.read_text(encoding="utf-8")))
+        self.assertEqual(sorted(used - declared), [])
+
+    def test_schema_and_config_cover_scientific_switches(self):
+        schema = json.loads((ROOT / "nextflow_schema.json").read_text(encoding="utf-8"))
+        properties = schema["properties"]
+        required = {
+            "run_picrust2",
+            "run_target_function", "ion_target_function_database",
+            "picrust2_min_feature_count", "picrust2_min_prevalence", "picrust2_max_features",
+            "silva_classifier", "gtdb_ssu_classifier", "greengenes2_classifier",
+            "ncbi_16s_classifier", "database_manifest",
+            "run_ancombc2", "ancombc2_min_group_size", "ancombc2_prevalence_cutoff",
+            "ancombc2_alpha", "ancombc2_reference_level", "ancombc2_contrasts",
+            "diversity_alpha_view", "diversity_beta_view",
+        }
+        self.assertEqual(sorted(required - properties.keys()), [])
+
+    def test_picrust2_filters_only_its_private_input_copy(self):
+        module = (ROOT / "modules/generic_16s/picrust2.nf").read_text(encoding="utf-8")
+        self.assertIn("gmp_picrust2_filter.py", module)
+        self.assertIn("--min-total-count ${params.picrust2_min_feature_count}", module)
+        self.assertIn("--min-prevalence ${params.picrust2_min_prevalence}", module)
+        self.assertIn("--max-features ${params.picrust2_max_features}", module)
+        self.assertIn("--audit-json picrust2/feature_filter_summary.json", module)
+        self.assertIn("feature-table.filtered.biom", module)
+        self.assertIn("dna-sequences.filtered.fasta", module)
+
+    def test_picrust2_uses_native_scratch_and_retries_external_termination(self):
+        config = (ROOT / "nextflow.config").read_text(encoding="utf-8")
+        self.assertIn("scratch = true", config)
+        self.assertIn("maxRetries = 2", config)
+        self.assertIn("task.exitStatus in [137, 143]", config)
+        self.assertIn("task.attempt <= 2 ? 'retry' : 'ignore'", config)
+
+    def test_wsl_profile_keeps_optional_picrust_from_blocking_core_report(self):
+        config = (ROOT / "config/wsl-stable.config").read_text(encoding="utf-8")
+        self.assertIn("task.attempt <= 2 ? 'retry' : 'ignore'", config)
+
+    def test_studio_launcher_runs_as_persistent_daemon(self):
+        launcher = (ROOT / "studio/start-linux.sh").read_text(encoding="utf-8")
+        self.assertIn("nohup setsid python3 studio/server.py", launcher)
+        self.assertIn("studio.pid", launcher)
+        self.assertIn("/api/health", launcher)
+        self.assertIn("--foreground", launcher)
+
+    def test_studio_browser_reconnects_after_temporary_server_loss(self):
+        app = (ROOT / "studio/static/app.js").read_text(encoding="utf-8")
+        self.assertIn("Studio disconnected", app)
+        self.assertIn("state.runConnectionLost = false", app)
+        self.assertIn("last confirmed snapshot", app)
+
+    def test_stale_run_pid_validation_rejects_linux_pid_reuse(self):
+        server = (ROOT / "studio/server.py").read_text(encoding="utf-8")
+        self.assertIn('"nextflow" in command and "main.nf" in command', server)
+
+    def test_studio_linux_launcher_is_detached_and_health_checked(self):
+        launcher = (ROOT / "studio/start-linux.sh").read_text(encoding="utf-8")
+        self.assertIn("nohup setsid python3 studio/server.py", launcher)
+        self.assertIn("studio.pid", launcher)
+        self.assertIn("/api/health", launcher)
+        self.assertIn("--foreground", launcher)
+
+    def test_protected_launcher_detaches_without_powershell_pid_expansion(self):
+        launcher = (ROOT / "windows/run-nextflow-protected.ps1").read_text(encoding="utf-8")
+        starter = (ROOT / "windows/start-nextflow-attached.sh").read_text(encoding="utf-8")
+        runner = (ROOT / "windows/nextflow-detached-runner.sh").read_text(encoding="utf-8")
+        self.assertIn("start-nextflow-attached.sh", launcher)
+        self.assertIn("Start-Process", launcher)
+        self.assertIn("-WindowStyle Hidden", launcher)
+        self.assertNotIn("pid=`$!", launcher)
+        self.assertIn("exec bash", starter)
+        self.assertIn("trap write_status EXIT", runner)
+        self.assertIn("trap 'exit 143' TERM", runner)
+        self.assertIn("gut_microbiome_report.html", runner)
+        self.assertIn("nextflow_status=97", runner)
+
+    def test_only_two_analysis_modes_are_public(self):
+        server = (ROOT / "studio/server.py").read_text(encoding="utf-8")
+        modes = (ROOT / "bin/gmp_modes.py").read_text(encoding="utf-8")
+        self.assertIn('PUBLIC_MODES = {"generic_16s", COMBINED_PANEL_MODE}', server)
+        self.assertIn("PUBLIC_MODES = {GENERIC_16S_MODE, COMBINED_PANEL_MODE}", modes)
+
+    def test_bam_is_normalized_before_sequence_analysis(self):
+        main = (ROOT / "main.nf").read_text(encoding="utf-8")
+        normalizer = (ROOT / "workflows/normalize_reads.nf").read_text(encoding="utf-8")
+        self.assertIn("NORMALIZE_READS(libraries)", main)
+        self.assertIn("analysis_libraries = NORMALIZE_READS.out.libraries", main)
+        self.assertIn("BAM_TO_FASTQ(bam_files)", normalizer)
+
+    def test_generic_16s_primer_state_controls_cutadapt(self):
+        workflow = (ROOT / "workflows/generic_16s_short.nf").read_text(encoding="utf-8")
+        self.assertIn("it[0].primer_status == 'present'", workflow)
+        self.assertIn("CUTADAPT_16S(primer_state.trim)", workflow)
+
+    def test_statistics_use_library_level_metadata(self):
+        main = (ROOT / "main.nf").read_text(encoding="utf-8")
+        self.assertIn("EXPAND_LIBRARY_METADATA(metadata_file, validation.samplesheet)", main)
+        self.assertIn("analysis_metadata = EXPAND_LIBRARY_METADATA.out.expanded", main)
+
+    def test_phylogenetic_diversity_requires_reviewed_depth(self):
+        main = (ROOT / "main.nf").read_text(encoding="utf-8")
+        self.assertIn("GENERIC_16S_PHYLOGENY(GENERIC_16S_SHORT.out.rep_seqs)", main)
+        self.assertIn("params.qiime_sampling_depth > 0", main)
+
+    def test_functional_branches_and_html_tree_are_connected(self):
+        main = (ROOT / "main.nf").read_text(encoding="utf-8")
+        report = (ROOT / "bin/gmp_report.py").read_text(encoding="utf-8")
+        self.assertIn("GENERIC_16S_PICRUST2", main)
+        self.assertIn("ION_16S_PICRUST2", main)
+        self.assertIn("ION_TARGET_FUNCTION_SUMMARY", main)
+        self.assertIn("gmp_target_function.py", (ROOT / "modules/ion/target_function.nf").read_text(encoding="utf-8"))
+        self.assertIn("GENERIC_16S_PHYLOGENY_VIEW", main)
+        self.assertIn("phylogeny_tree.html", report)
+
+    def test_final_report_is_connected(self):
+        main = (ROOT / "main.nf").read_text(encoding="utf-8")
+        report = (ROOT / "modules/reporting/final_report.nf").read_text(encoding="utf-8")
+        self.assertIn("FINAL_PROVENANCE_REPORT(report_inputs)", main)
+        self.assertIn("gut_microbiome_report.html", report)
+        self.assertIn("RUN_PROVENANCE(parameters_json, database_manifest_file)", main)
+
+    def test_conda_environment_files_are_present(self):
+        config = (ROOT / "nextflow.config").read_text(encoding="utf-8")
+        referenced = set(re.findall(r"envs/([A-Za-z0-9_.-]+\.yml)", config))
+        self.assertTrue(referenced)
+        for name in referenced:
+            path = ROOT / "envs" / name
+            self.assertTrue(path.is_file(), name)
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("channels:", text)
+            self.assertIn("dependencies:", text)
+
+    def test_qiime_manifest_json_does_not_serialize_nextflow_arraybag(self):
+        for relative in ("modules/ion/qiime2_16s.nf", "modules/generic_16s/qiime2_denoise.nf"):
+            text = (ROOT / relative).read_text(encoding="utf-8")
+            self.assertNotIn("toJson(records)", text)
+            self.assertIn("toJson(cleanRecords)", text)
+
+    def test_tuple_batches_disable_collect_flattening(self):
+        ion = (ROOT / "workflows/ion_ampliseq.nf").read_text(encoding="utf-8")
+        generic = (ROOT / "workflows/generic_16s_short.nf").read_text(encoding="utf-8")
+        self.assertGreaterEqual(ion.count("collect(flat: false)"), 2)
+        self.assertGreaterEqual(generic.count("collect(flat: false)"), 2)
+
+    def test_memory_tiers_are_configurable_for_workstations_and_hpc(self):
+        config = (ROOT / "nextflow.config").read_text(encoding="utf-8")
+        for name in ("memory_low", "memory_medium", "memory_high"):
+            self.assertIn(f"params.{name}", config)
+        self.assertIn("params.memory_medium = '12 GB'", config)
+        self.assertIn("params.memory_high = '14 GB'", config)
+
+    def test_multiqc_output_matches_named_report_directory(self):
+        module = (ROOT / "modules/shared/multiqc.nf").read_text(encoding="utf-8")
+        self.assertIn("--filename multiqc_report.html", module)
+        self.assertIn("path 'multiqc_report_data'", module)
+
+    def test_qiime_2026_pyro_emits_base_transition_statistics(self):
+        module = (ROOT / "modules/ion/qiime2_16s.nf").read_text(encoding="utf-8")
+        self.assertIn("--o-base-transition-stats ion_16s/base_transition_stats.qza", module)
+        self.assertIn("path 'ion_16s/base_transition_stats.qza'", module)
+
+    def test_qiime_2026_generic_dada2_emits_transition_stats_and_uses_threads(self):
+        module = (ROOT / "modules/generic_16s/qiime2_denoise.nf").read_text(encoding="utf-8")
+        self.assertEqual(module.count("--o-base-transition-stats qiime2/base_transition_stats.qza"), 2)
+        self.assertEqual(module.count("--p-n-threads ${task.cpus}"), 2)
+
+    def test_generic_deblur_path_joins_pairs_and_uses_static_error_model(self):
+        module = (ROOT / "modules/generic_16s/qiime2_denoise.nf").read_text(encoding="utf-8")
+        schema = json.loads((ROOT / "nextflow_schema.json").read_text(encoding="utf-8"))
+        self.assertIn("qiime vsearch merge-pairs", module)
+        self.assertIn("--o-unmerged-sequences qiime2/unjoined.qza", module)
+        self.assertIn("qiime quality-filter q-score", module)
+        self.assertEqual(module.count("qiime deblur denoise-16S"), 2)
+        self.assertIn("--deblur-safe-ids", module)
+        self.assertEqual(module.count("qiime feature-table rename-ids"), 2)
+        self.assertEqual(module.count("--o-table qiime2/asv_table_deblur.qza"), 2)
+        self.assertIn("--m-metadata-column library-id", module)
+        self.assertIn("amplicon_denoiser", schema["properties"])
+        self.assertIn("deblur_trim_length", schema["properties"])
+
+    def test_final_report_waits_for_multiqc_data(self):
+        main = (ROOT / "main.nf").read_text(encoding="utf-8")
+        self.assertIn(".mix(SHARED_QC.out.data)", main)
+
+    def test_mock_community_quality_gate_is_connected(self):
+        main = (ROOT / "main.nf").read_text(encoding="utf-8")
+        module = (ROOT / "modules/statistics/mock_quality.nf").read_text(encoding="utf-8")
+        schema = json.loads((ROOT / "nextflow_schema.json").read_text(encoding="utf-8"))
+        self.assertIn("GENERIC_16S_MOCK_QUALITY", main)
+        self.assertIn("ION_16S_MOCK_QUALITY", main)
+        self.assertIn(".mix(mock_quality_report_inputs)", main)
+        self.assertIn("gmp_mock_quality.py", module)
+        self.assertIn("mock_expected_composition", schema["properties"])
+
+    def test_ancombc2_is_real_optional_16s_process(self):
+        main = (ROOT / "main.nf").read_text(encoding="utf-8")
+        module = (ROOT / "modules/statistics/ancombc2.nf").read_text(encoding="utf-8")
+        script = (ROOT / "bin/gmp_ancombc2.R").read_text(encoding="utf-8")
+        environment = (ROOT / "envs/ancombc2.yml").read_text(encoding="utf-8")
+        self.assertIn("GENERIC_16S_ANCOMBC2", main)
+        self.assertIn("ION_16S_ANCOMBC2", main)
+        self.assertIn("COHORT_STATISTICS.out.analysis_table", main)
+        self.assertIn("Rscript ${projectDir}/bin/gmp_ancombc2.R", module)
+        self.assertIn("ANCOMBC::ancombc2", script)
+        self.assertIn("pseudo_sens = TRUE", script)
+        self.assertIn("neg_lb = FALSE", script)
+        self.assertIn('p_adj_method = "BH"', script)
+        self.assertIn('args[["contrasts"]]', script)
+        self.assertIn("bioconductor-ancombc=2.12.0", environment)
+        self.assertIn("bioconductor-treesummarizedexperiment=2.18.0", environment)
+        self.assertIn("bioconductor-mia=1.18.0", environment)
+        self.assertIn("bioconductor-phyloseq=1.54.0", environment)
+        self.assertIn("bioconductor-microbiome=1.32.0", environment)
+        self.assertIn("r-rbiom=2.2.1", environment)
+
+    def test_ancombc2_environment_smoke_is_pinned(self):
+        smoke = (ROOT / "tests/ancombc2_environment_smoke.nf").read_text(encoding="utf-8")
+        self.assertIn("envs/ancombc2.yml", smoke)
+        self.assertIn("ANCOMBC=2.12.0", smoke)
+        self.assertIn("MIA=1.18.0", smoke)
+        self.assertIn("PHYLOSEQ=1.54.0", smoke)
+        self.assertIn("MICROBIOME=1.32.0", smoke)
+        self.assertIn("RBIOM=2.2.1", smoke)
+        self.assertIn("RBIOM_UNIFRAC_EXPORT=PASS", smoke)
+        self.assertIn("ANCOMBC_DATA_SANITY_CHECK=PASS", smoke)
+        self.assertIn("ancombc2_environment_check.R", smoke)
+        self.assertIn("--report-self-test", smoke)
+        self.assertIn("ancombc2_report_smoke/ancombc2_report.html", smoke)
+        script = (ROOT / "bin/gmp_ancombc2.R").read_text(encoding="utf-8")
+        self.assertIn("width:100%%", script)
+        self.assertIn("ANCOM-BC2 report renderer self-test", script)
+
+
+if __name__ == "__main__":
+    unittest.main()

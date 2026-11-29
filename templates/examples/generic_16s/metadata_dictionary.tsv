@@ -1,0 +1,13 @@
+column	required	allowed_values	description
+sample_id	yes	free_text	Unique biological sample identifier
+group	yes	free_text	Clinical or experimental group
+subject_id	yes	free_text	Participant identifier
+timepoint	yes	free_text	Collection timepoint
+control_type	yes	sample|no_template_control|extraction_blank|library_blank|positive_control|technical_replicate	Material type
+extraction_batch	yes	free_text	DNA extraction batch
+library_batch	yes	free_text	Library preparation batch
+sequencing_run	yes	free_text	Sequencing run identifier
+disease_stage	no	free_text|NA	Disease stage
+drug_sensitivity	no	Drug_sensitive|Drug_resistant|NA	TB drug-sensitivity group
+treatment_phase	no	free_text|NA	Treatment phase
+antibiotic_history	no	Yes|No|Unknown	Recent non-TB antibiotic exposure

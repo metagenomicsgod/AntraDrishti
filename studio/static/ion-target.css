@@ -1,0 +1,27 @@
+.target-mapping-gate {
+  margin: 16px 0;
+  padding: 14px 16px;
+  background: #fff7e9;
+  border-left: 4px solid #bb7514;
+  color: #654414;
+}
+
+.target-mapping-gate p {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.target-fallback-note {
+  margin: 16px 0 0;
+  padding: 14px 16px;
+  background: #edf6f2;
+  border-left: 4px solid #16815f;
+  color: #214d3f;
+}
+
+.target-fallback-note p {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+}

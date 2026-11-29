@@ -1,0 +1,14 @@
+name: argut-ancombc2-2.12.0
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - r-base=4.5
+  - bioconductor-ancombc=2.12.0
+  - bioconductor-treesummarizedexperiment=2.18.0
+  - bioconductor-mia=1.18.0
+  - bioconductor-phyloseq=1.54.0
+  - bioconductor-microbiome=1.32.0
+  # mia 1.18.0 imports rbiom::unifrac; rbiom 3.x removed that export.
+  - r-rbiom=2.2.1
+  - r-jsonlite

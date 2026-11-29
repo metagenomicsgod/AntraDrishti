@@ -1,0 +1,3 @@
+sample_id,library_id,r1,r2,bam,analysis_mode,marker_type,read_type,layout,platform,barcode,run_id,chip_type,primer_set,region,primer_status,control_type
+EXAMPLE002,EXAMPLE002_16S,/path/community_16s.fastq.gz,,,combined_16s_target_panel,16s,short,single,iontorrent,IonCode_0101,RUN001,Ion540,kit_pool,multi_region,already_trimmed,sample
+EXAMPLE002,EXAMPLE002_TARGET,/path/target_panel.fastq.gz,,,combined_16s_target_panel,target_species,short,single,iontorrent,IonCode_0102,RUN001,Ion540,kit_pool,target_panel,already_trimmed,sample

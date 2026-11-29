@@ -1,0 +1,25 @@
+.library-cell { min-width: 220px; }
+
+.library-chip {
+  display: inline-flex;
+  margin: 2px 4px 2px 0;
+  padding: 4px 7px;
+  border-radius: 14px;
+  background: #e7f0ec;
+  color: #285547;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.library-chip.target_species {
+  background: #f8eadc;
+  color: #8b4a16;
+}
+
+.library-chip.16s {
+  background: #e5eef8;
+  color: #275c86;
+}
+
+#metadata-table input { min-width: 135px; }
+#metadata-table [data-field="notes"] { min-width: 260px; }

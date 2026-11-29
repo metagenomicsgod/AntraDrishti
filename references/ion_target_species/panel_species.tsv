@@ -1,0 +1,74 @@
+panel_order	vendor_species_name	accepted_species_name	ambiguity_group	notes
+1	Akkermansia muciniphila	Akkermansia muciniphila		
+2	Campylobacter jejuni	Campylobacter jejuni		
+3	Fusobacterium nucleatum	Fusobacterium nucleatum		
+4	Parabacteroides distasonis	Parabacteroides distasonis		
+5	Anaerococcus vaginalis	Anaerococcus vaginalis		
+6	Campylobacter rectus	Campylobacter rectus		
+7	Gardnerella vaginalis	Gardnerella vaginalis		
+8	Parabacteroides merdae	Parabacteroides merdae		
+9	Atopobium parvulum	Atopobium parvulum		
+10	Chlamydia pneumoniae	Chlamydia pneumoniae		
+11	Gemmiger formicilis	Gemmiger formicilis		
+12	Parvimonas micra	Parvimonas micra		
+13	Bacteroides fragilis	Bacteroides fragilis		
+14	Chlamydia trachomatis	Chlamydia trachomatis		
+15	Helicobacter bilis	Helicobacter bilis		
+16	Peptostreptococcus anaerobius	Peptostreptococcus anaerobius		
+17	Bacteroides nordii	Bacteroides nordii		
+18	Citrobacter rodentium	Citrobacter rodentium		
+19	Helicobacter bizzozeronii	Helicobacter bizzozeronii		
+20	Peptostreptococcus stomatis	Peptostreptococcus stomatis		
+21	Bacteroides thetaiotaomicron	Bacteroides thetaiotaomicron		
+22	Clostridium difficile	Clostridioides difficile		Vendor Table 1 legacy name retained for reporting.
+23	Helicobacter hepaticus	Helicobacter hepaticus		
+24	Phascolarctobacterium faecium	Phascolarctobacterium faecium		
+25	Bacteroides vulgatus	Phocaeicola vulgatus		Vendor Table 1 legacy name retained for reporting.
+26	Collinsella aerofaciens	Collinsella aerofaciens		
+27	Helicobacter pylori	Helicobacter pylori		
+28	Porphyromonas gingivalis	Porphyromonas gingivalis		
+29	Barnesiella intestinihominis	Barnesiella intestinihominis		
+30	Collinsella stercoris	Collinsella stercoris		
+31	Holdemania filiformis	Holdemania filiformis		
+32	Prevotella copri	Prevotella copri		
+33	Bifidobacterium adolescentis	Bifidobacterium adolescentis		
+34	Desulfovibrio alaskensis	Desulfovibrio alaskensis		
+35	Klebsiella pneumoniae	Klebsiella pneumoniae		
+36	Prevotella histicola	Prevotella histicola		
+37	Bifidobacterium animalis	Bifidobacterium animalis		
+38	Dorea formicigenerans	Dorea formicigenerans		
+39	Lactobacillus acidophilus	Lactobacillus acidophilus		
+40	Propionibacterium acnes	Cutibacterium acnes		Vendor page also displays the modern synonym in parentheses.
+41	Bifidobacterium bifidum	Bifidobacterium bifidum		
+42	Enterococcus faecalis	Enterococcus faecalis		
+43	Lactobacillus delbrueckii	Lactobacillus delbrueckii		
+44	Proteus mirabilis	Proteus mirabilis		
+45	Bifidobacterium longum	Bifidobacterium longum		
+46	Enterococcus faecium	Enterococcus faecium		
+47	Lactobacillus johnsonii	Lactobacillus johnsonii		
+48	Roseburia intestinalis	Roseburia intestinalis		
+49	Blautia obeum	Blautia obeum		
+50	Enterococcus gallinarum	Enterococcus gallinarum		
+51	Lactobacillus murinus	Lactobacillus murinus		
+52	Ruminococcus bromii	Ruminococcus bromii		
+53	Borrelia burgdorferi	Borreliella burgdorferi		Vendor Table 1 legacy genus retained for reporting.
+54	Enterococcus hirae	Enterococcus hirae		
+55	Lactobacillus reuteri	Limosilactobacillus reuteri		Vendor Table 1 legacy genus retained for reporting.
+56	Ruminococcus gnavus	Mediterraneibacter gnavus		Vendor Table 1 legacy genus retained for reporting.
+57	Campylobacter concisus	Campylobacter concisus		
+58	Escherichia coli	Escherichia coli	escherichia_shigella	Kit documentation warns that this target also detects Shigella.
+59	Lactobacillus rhamnosus	Lacticaseibacillus rhamnosus		Vendor Table 1 legacy genus retained for reporting.
+60	Slackia exigua	Slackia exigua		
+61	Campylobacter curvus	Campylobacter curvus		
+62	Eubacterium limosum	Eubacterium limosum		
+63	Lactococcus lactis	Lactococcus lactis		
+64	Streptococcus gallolyticus	Streptococcus gallolyticus		
+65	Campylobacter gracilis	Campylobacter gracilis		
+66	Eubacterium rectale	Agathobacter rectalis		Vendor Table 1 legacy name retained for reporting.
+67	Mycoplasma fermentans	Mycoplasma fermentans		
+68	Streptococcus infantarius	Streptococcus infantarius	infantarius_equinus	Kit documentation warns that this target also detects S. equinus.
+69	Campylobacter hominis	Campylobacter hominis		
+70	Faecalibacterium prausnitzii	Faecalibacterium prausnitzii		
+71	Mycoplasma penetrans	Mycoplasma penetrans		
+72	Veillonella parvula	Veillonella parvula		
+73	Cloacibacillus porcorum	Cloacibacillus porcorum		Present in the official 2023 MHRA flyer Table 1; omitted from the current webpage table. Retained as a zero row when the supplied reference has no reportable sequence.

@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>AntraDrishti Studio</title>
+  <meta name="description" content="AntraDrishti — Insight into the intestinal microbiome. Integrated community and targeted-species analysis for gut microbiome research.">
+  <script>if(location.protocol==='file:')location.replace('http://127.0.0.1:8080/');</script>
+  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/progress.css">
+  <link rel="stylesheet" href="/static/upload.css">
+  <link rel="stylesheet" href="/static/recovery.css">
+    <link rel="stylesheet" href="/static/metadata.css">
+    <link rel="stylesheet" href="/static/ion-target.css">
+    <link rel="stylesheet" href="/static/antradrishti.css">
+  <style>[hidden]{display:none!important}.mode-grid{grid-template-columns:repeat(2,minmax(0,1fr))}</style>
+</head>
+<body>
+  <header class="masthead">
+    <div class="brand" aria-label="AntraDrishti Studio">
+      <svg class="brand-symbol" viewBox="0 0 48 48" aria-hidden="true">
+        <circle cx="24" cy="24" r="21"></circle>
+        <path class="brand-eye" d="M8 24c4.6-7 9.9-10.5 16-10.5S35.4 17 40 24c-4.6 7-9.9 10.5-16 10.5S12.6 31 8 24Z"></path>
+        <path class="brand-gut" d="M18.5 20.2c0-3.6 11-3.6 11 0 0 3.4-8.8 2.2-8.8 5.8 0 3.4 8.8 1.9 8.8 5.4"></path>
+        <circle class="brand-focus" cx="24" cy="24" r="2.2"></circle>
+      </svg>
+      <span class="brand-copy"><span class="brand-mark">AntraDrishti</span><span class="brand-sub">Studio · intestinal insight</span></span>
+    </div>
+    <nav aria-label="Primary navigation">
+      <button class="nav-link active" data-view="dashboard">Dashboard</button>
+      <button class="nav-link" data-view="new-analysis">New analysis</button>
+      <button class="nav-link" data-view="runs">Runs</button>
+    </nav>
+    <div id="engine-status" class="engine-status">Checking engine…</div>
+  </header>
+
+  <main>
+    <section id="view-dashboard" class="view active">
+      <div class="hero">
+        <div>
+          <p class="eyebrow">GUT MICROBIOME RESEARCH · COMMUNITY + TARGETS</p>
+          <h1>Insight into the intestinal microbiome</h1>
+          <p class="lede"><em>Integrated community and targeted-species analysis for gut microbiome research.</em></p>
+          <p class="helper">Configure generic 16S or combined 16S community and target-panel analysis; validate the study design and monitor every Nextflow process from one workspace.</p>
+          <button class="primary" data-go="new-analysis">Start a new analysis</button>
+        </div>
+        <div class="microbe-art antra-lens" aria-hidden="true">
+          <svg viewBox="0 0 420 320">
+            <defs><linearGradient id="lensGlow" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#f4bd62"/><stop offset="1" stop-color="#66d4c6"/></linearGradient></defs>
+            <circle class="orbit orbit-one" cx="210" cy="160" r="126"></circle>
+            <circle class="orbit orbit-two" cx="210" cy="160" r="94"></circle>
+            <path class="lens-eye" d="M58 160c38-61 88-91 152-91s114 30 152 91c-38 61-88 91-152 91S96 221 58 160Z"></path>
+            <path class="lens-gut" d="M164 112c0-30 93-30 93 2 0 29-72 19-72 51 0 31 72 15 72 48 0 18-23 26-46 24"></path>
+            <g class="microbe-symbol microbe-bifidobacterium" transform="translate(86 104) rotate(-18)">
+              <path class="microbe-halo" d="M0 8V-3M0-2-8-11M0-2 8-11"></path><path class="microbe-branch" d="M0 8V-3M0-2-8-11M0-2 8-11"></path>
+            </g>
+            <g class="microbe-symbol microbe-faecalibacterium" transform="translate(337 113) rotate(20)">
+              <rect class="microbe-body" x="-11" y="-4.8" width="22" height="9.6" rx="4.8"></rect><path class="microbe-detail" d="M-3-3.5v7M4-3v6"></path>
+            </g>
+            <g class="microbe-symbol microbe-akkermansia" transform="translate(210 160) rotate(-12)">
+              <ellipse class="microbe-body" rx="11" ry="8"></ellipse><path class="microbe-detail" d="M-6-1c4-4 9-4 13 0M-5 3c4-3 8-3 11 0"></path>
+            </g>
+            <g class="microbe-symbol microbe-lactobacillus" transform="translate(323 230) rotate(-28)">
+              <rect class="microbe-body" x="-18" y="-4" width="11" height="8" rx="4"></rect><rect class="microbe-body" x="-4.5" y="-4" width="11" height="8" rx="4"></rect><rect class="microbe-body" x="9" y="-4" width="11" height="8" rx="4"></rect>
+            </g>
+          </svg>
+          <div class="evidence-ribbon"><span>16S community</span><i></i><span>Target species</span><i></i><strong>One evidence report</strong></div>
+        </div>
+      </div>
+      <div class="metric-grid" aria-label="Run overview">
+        <article><span>Runs</span><strong id="metric-runs">0</strong></article>
+        <article><span>Active</span><strong id="metric-active">0</strong></article>
+        <article><span>Completed</span><strong id="metric-completed">0</strong></article>
+        <article><span>Failed</span><strong id="metric-failed">0</strong></article>
+      </div>
+      <section class="panel">
+        <div class="section-heading"><div><p class="eyebrow">RECENT ACTIVITY</p><h2>Analysis runs</h2></div><button class="secondary" data-go="runs">View all runs</button></div>
+        <div id="dashboard-runs" class="run-list"></div>
+      </section>
+    </section>
+
+    <section id="view-new-analysis" class="view">
+      <div class="page-heading"><div><p class="eyebrow">GUIDED SETUP</p><h1>New analysis</h1><p>The form generates the samplesheet, metadata table and Nextflow parameters automatically.</p></div><div class="step-indicator"><span class="active">1</span><i></i><span>2</span><i></i><span>3</span></div></div>
+      <form id="analysis-form" novalidate>
+        <section class="panel form-section">
+          <div class="number">01</div><div class="form-content">
+            <h2>Project and assay</h2>
+            <div class="form-grid">
+              <label>Project name<input name="project_name" required placeholder="e.g. colorectal-cancer-cohort"></label>
+              <label>Read type<select name="read_type"><option value="short">Short reads</option></select></label>
+            </div>
+            <fieldset><legend>Pipeline type</legend><div class="mode-grid">
+              <label class="mode-card"><input type="radio" name="analysis_mode" value="generic_16s" checked><span><b>Generic 16S</b><small>DADA2/Deblur, taxonomy, diversity and PICRUSt2</small></span></label>
+              <label class="mode-card"><input type="radio" name="analysis_mode" value="combined_16s_target_panel"><span><b>Combined 16S Community and Target Panel</b><small>Dual-pool community profiling and targeted-species detection</small></span></label>
+            </div></fieldset>
+          </div>
+        </section>
+
+        <section class="panel form-section">
+          <div class="number">02</div><div class="form-content">
+            <h2>Sequence data</h2>
+            <p class="helper">Choose files to copy them into the AntraDrishti workspace, or enter existing paths to avoid duplicating large datasets. AntraDrishti matches R1/R2 reads and consecutive dual-pool barcodes automatically. Metadata can replace inferred sample names.</p>
+            <details class="public-import" open>
+              <summary>Download public SRA/ENA run accessions</summary>
+              <p class="helper">Enter one SRR, ERR or DRR run accession per line. AntraDrishti downloads the official FASTQ files from ENA, verifies MD5 checksums and inserts their paths below.</p>
+              <textarea id="public-accessions" rows="5" aria-label="Public run accessions">SRR33285911
+SRR33285912
+SRR33285913
+SRR33285914
+SRR33285915
+SRR33285916
+SRR33285917
+SRR33285918
+SRR33285919
+SRR33285920
+SRR33285921</textarea>
+              <button type="button" id="download-accessions" class="primary">Download and verify accessions</button>
+              <div id="accession-progress" class="accession-progress" hidden>
+                <div><span></span></div><p>Preparing download…</p><pre></pre>
+              </div>
+            </details>
+            <p class="source-divider"><span>or select local files</span></p>
+            <div class="file-picker">
+              <input id="sequence-file-picker" type="file" multiple accept=".fastq,.fq,.fasta,.fa,.bam,.gz" hidden>
+              <label for="sequence-file-picker" class="secondary link-button">Choose sequence files</label>
+              <button type="button" id="upload-selected" class="primary" disabled>Copy selected files</button>
+              <span id="selected-file-summary">No files selected</span>
+            </div>
+            <div id="upload-progress" class="upload-progress" hidden><div><span></span></div><p></p></div>
+            <label>FASTQ.GZ, FASTQ, FASTA.GZ or BAM paths<textarea name="sequence_paths" rows="7" required placeholder="C:\path\to\sample1_R1.fastq.gz&#10;C:\path\to\sample1_R2.fastq.gz"></textarea></label>
+            <button type="button" id="detect-samples" class="secondary">Detect samples and libraries</button>
+            <div id="detected-samples" class="detected empty">No files inspected yet.</div>
+          </div>
+        </section>
+
+        <section class="panel form-section">
+          <div class="number">03</div><div class="form-content">
+            <h2>Metadata</h2>
+            <p class="helper">Metadata is optional. Enable it only when group comparisons, covariates or longitudinal statistics are required.</p>
+            <label class="switch metadata-switch"><input type="checkbox" name="metadata_enabled"><span></span>Enable metadata and comparative statistics</label>
+            <div id="metadata-editor" hidden>
+              <div class="metadata-import-box">
+                <h3>Smart metadata import</h3>
+                <p class="helper">Choose an Excel/CSV sheet or paste a table. AntraDrishti detects the header, matches Sample and Barcode columns to sequence files, and infers common study fields for review.</p>
+                <div class="file-picker"><input id="metadata-file-picker" type="file" accept=".xlsx,.xls,.csv,.tsv,.txt" hidden><label for="metadata-file-picker" class="secondary link-button">Choose metadata sheet</label><span id="metadata-file-summary">No metadata sheet selected</span></div>
+                <details><summary>Or paste metadata from Excel</summary><textarea id="metadata-paste" rows="5" placeholder="Sample&#9;Barcode&#9;Group&#10;2 (T)&#9;103&#9;Treated&#10;2 (S)&#9;104&#9;Control"></textarea><button type="button" id="import-pasted-metadata" class="secondary">Import pasted table</button></details>
+                <div id="metadata-import-summary" class="detected empty">Import a table after selecting sequence files.</div>
+              </div>
+              <div class="table-wrap"><table id="metadata-table"><thead><tr><th>Biological sample</th><th>Matched assay libraries</th><th>Comparison group</th><th>Subject</th><th>Timepoint</th><th>Control type</th><th>Notes</th></tr></thead><tbody><tr><td colspan="7" class="empty-cell">Detect sequence files first.</td></tr></tbody></table></div>
+            </div>
+            <div id="metadata-disabled" class="detected">Metadata disabled — profiling, taxonomy, diversity, phylogeny and functional prediction will still run.</div>
+          </div>
+        </section>
+
+        <section class="panel form-section">
+          <div class="number">04</div><div class="form-content">
+            <h2>References and analysis options</h2>
+            <div id="amplicon-options">
+              <div class="form-grid"><label>SILVA classifier<input name="silva_classifier" placeholder="references/silva_classifier.qza"></label><label>Amplicon denoiser<select name="amplicon_denoiser"><option value="dada2">DADA2</option><option value="deblur">Deblur</option></select></label></div>
+              <label>Primer handling<select name="primer_status"><option value="auto">Detect automatically from read ends</option><option value="absent">Primer sequences not supplied — explicitly do not trim</option><option value="already_trimmed">Primers were already trimmed</option><option value="present">Primers are present — trim using sequences below</option></select></label>
+              <div class="form-grid"><label>Forward primer<input name="primer_forward" placeholder="Optional primer sequence"></label><label>Reverse primer<input name="primer_reverse" placeholder="Optional primer sequence"></label></div>
+              <div class="primer-detect-row"><button type="button" id="detect-primers" class="secondary">Detect primers from read ends</button><span id="primer-detection" class="helper">Runs automatically after libraries are detected.</span></div>
+              <label class="switch"><input type="checkbox" name="run_picrust2" checked><span></span>Predict KO, EC and MetaCyc functions from 16S reads only with PICRUSt2 (never Target Species reads)</label>
+              <details><summary>Positive-control / mock-community quality gate</summary>
+                <p class="helper">Optional. Provide the expected composition for one or more mock samples to measure taxon recovery, false positives, abundance error and Bray-Curtis agreement.</p>
+                <label>Expected composition table<input name="mock_expected_composition" placeholder="templates/mock_expected_composition.csv"></label>
+                <div class="file-picker"><input id="mock-file-picker" type="file" accept=".csv,.tsv,.txt" hidden><label for="mock-file-picker" class="secondary link-button">Choose expected table</label><span id="mock-file-summary">No table selected</span></div>
+                <div class="form-grid details-grid">
+                  <label>Required taxonomy rank<select name="mock_taxonomy_depth"><option value="1">Domain</option><option value="2">Phylum</option><option value="3">Class</option><option value="4">Order</option><option value="5">Family</option><option value="6" selected>Genus</option><option value="7">Species</option></select></label>
+                  <label>Minimum taxon detection rate<input name="mock_min_taxon_detection_rate" type="number" value="0.8" min="0" max="1" step="0.01"></label>
+                  <label>Maximum Bray-Curtis<input name="mock_max_bray_curtis" type="number" value="0.3" min="0" max="1" step="0.01"></label>
+                  <label>Minimum observed relative abundance<input name="mock_min_observed_relative_abundance" type="number" value="0.001" min="0" max="1" step="0.001"></label>
+                </div>
+              </details>
+              <details><summary>Differential abundance (ANCOM-BC2)</summary>
+                <label class="switch"><input type="checkbox" name="run_ancombc2"><span></span>Run bias-corrected differential-abundance analysis</label>
+                <p class="helper">Uses raw ASV counts and keeps the package sensitivity analysis enabled. For studies with more than two groups, pre-specify comma-separated reference:comparison pairs.</p>
+                <div class="form-grid details-grid">
+                  <label>Minimum samples per group<input name="ancombc2_min_group_size" type="number" value="5" min="3"></label>
+                  <label>Prevalence cutoff<input name="ancombc2_prevalence_cutoff" type="number" value="0.1" min="0" max="1" step="0.01"></label>
+                  <label>FDR alpha<input name="ancombc2_alpha" type="number" value="0.05" min="0.001" max="1" step="0.01"></label>
+                  <label>Reference group<input name="ancombc2_reference_level" placeholder="Optional; otherwise first factor level"></label>
+                  <label>Pre-specified contrasts<input name="ancombc2_contrasts" placeholder="control:treated,control2:recovered"></label>
+                </div>
+              </details>
+            </div>
+            <div id="ion-options" hidden>
+              <div class="detected"><b>Automatic combined-panel setup:</b> AntraDrishti pairs consecutive T/S barcodes, loads its installed references, analyzes both branches separately, and creates one unified report. Metadata is needed only for biological names or group comparisons.</div>
+              <details><summary>Advanced Target Species settings</summary>
+              <div class="target-mapping-gate"><b>Installed Target Species reference</b><p>AntraDrishti supplies this automatically. The fields below are only for expert overrides.</p></div>
+              <label>Target Species analysis strategy<select name="ion_target_strategy"><option value="vendor">Map raw Target Species reads with the installed reference</option><option value="16s_panel_screen">Use a 16S panel research screen</option></select></label>
+              <label>Option A — existing Ion Reporter Target Species result table<input name="ion_target_results" placeholder="CSV/TSV export; leave blank when mapping raw T-pool reads"></label>
+              <details open><summary>Option B — raw Target Species pool reference</summary><p class="helper">AntraDrishti automatically loads the installed competitive whole-genome reference and scaffold-to-species metadata. It represents 66 of 72 verified public Table 1 labels; six unavailable targets are retained as zero-count rows with explicit warnings, and off-panel genomes are used only as competitive decoys. This is transparent research mapping and should not be described as a complete vendor-validated amplicon reference.</p><div class="form-grid"><label>Target Species reference FASTA<input name="ion_target_reference" placeholder="Reference FASTA path"></label><label>Reference-to-species metadata<input name="ion_target_reference_metadata" placeholder="TSV metadata path"></label></div></details>
+              <div class="target-fallback-note"><b>Option C — 16S database panel screen</b><p>Uses SILVA and any additional installed 16S classifiers to screen all verified public panel labels. Candidate detections and absolute read counts come from the S-pool feature table. T-pool FASTQs receive QC only. The report is prominently labelled as a research screen and never as Ion Reporter confirmation.</p></div>
+              <details><summary>Target Species reference-functional potential</summary>
+                <label class="switch"><input type="checkbox" name="run_target_function"><span></span>Infer a separate T-pool reference-functional potential profile</label>
+                <p class="helper">Combines Target Species abundance with a versioned species-to-function table derived from representative-genome annotations and/or AGORA2-style metabolic models. Results are detection-weighted potential—not measured genes, pathway activity, metabolic flux, or metabolite concentration.</p>
+                <label>Species-to-function database<input name="ion_target_function_database" placeholder="TSV/CSV with species, feature_type and feature_id"></label>
+              </details>
+              </details>
+            </div>
+            <details><summary>Diversity visualization</summary>
+              <p class="helper">These set the first view in the report. Every compatible view remains available interactively and can be downloaded as SVG, PNG, JPEG, TIFF or PDF.</p>
+              <div class="form-grid details-grid">
+                <label>Default alpha-diversity graph<select name="diversity_alpha_view"><option value="box" selected>Box plot + individual points</option><option value="raincloud">Raincloud (density + box + points)</option><option value="points">Individual sample points</option></select></label>
+                <label>Default beta-diversity graph<select name="diversity_beta_view"><option value="pcoa" selected>PCoA ordination</option><option value="distance">Within-group distance box plots</option><option value="heatmap">Clustered sample-distance heatmap</option></select></label>
+              </div>
+              <div class="detected"><b>Automatic validity safeguard:</b> if comparison groups have no replication, AntraDrishti shows one descriptive cohort boxplot instead of misleading one-point group boxes. Add at least two samples per group for group distributions and at least three per group for inferential statistics.</div>
+            </details>
+            <details><summary>Resources and statistics</summary><div class="form-grid details-grid"><label>Medium-memory processes<input name="memory_medium" value="16 GB"></label><label>High-memory processes<input name="memory_high" value="20 GB"></label><label>PICRUSt2 maximum ASVs<input name="picrust2_max_features" type="number" value="2000" min="0" step="100"><small>0 disables the stability cap. AntraDrishti retains the most abundant eligible ASVs and audits retained read coverage.</small></label><label>Permutations<input name="statistics_permutations" type="number" value="999" min="99"></label><label>Group column<input name="statistics_group_column" value="group"></label></div></details>
+          </div>
+        </section>
+
+        <section id="validation-box" class="validation-box" hidden></section>
+        <div class="form-actions"><button type="button" id="validate-analysis" class="secondary large">Validate configuration</button><button type="submit" class="primary large">Start analysis</button></div>
+      </form>
+    </section>
+
+    <section id="view-runs" class="view">
+      <div class="page-heading"><div><p class="eyebrow">WORKFLOW MONITOR</p><h1>Runs</h1><p>Removed runs remain recoverable in Trash until you empty it.</p></div><div class="page-actions"><button id="undo-trash" class="secondary" hidden>Undo last removal</button><button id="empty-trash" class="danger" disabled>Empty trash</button><button class="primary" data-go="new-analysis">New analysis</button></div></div>
+      <div id="runs-list" class="run-list"></div>
+      <section id="run-detail" class="panel run-detail" hidden>
+        <div class="section-heading"><div><p class="eyebrow">RUN DETAILS</p><h2 id="detail-title">Analysis</h2></div><span id="detail-status" class="status"></span></div>
+        <div class="progress-heading"><span>Pipeline progress</span><strong id="detail-progress-percent">0%</strong></div>
+        <div id="detail-progress-track" class="progress-track" role="progressbar" aria-label="Pipeline progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="detail-progress"></div></div>
+        <p id="detail-progress-summary" class="progress-summary">Preparing workflow plan&hellip;</p>
+        <div class="metric-grid compact"><article><span>Completed</span><strong id="detail-completed">0</strong></article><article><span>Cached</span><strong id="detail-cached">0</strong></article><article><span>Failed</span><strong id="detail-failed">0</strong></article></div>
+        <div class="detail-actions"><a id="open-report" class="primary link-button" target="_blank" hidden>Open AntraDrishti report</a><a id="open-portable-report" class="secondary link-button" target="_blank" download="gut_microbiome_report_portable.html" hidden>Download portable report</a><button id="resume-run" class="secondary" hidden>Resume failed run</button><button id="cancel-run" class="danger" hidden>Cancel run</button></div>
+        <section id="recovery-panel" class="recovery-panel" hidden>
+          <div class="recovery-heading"><div><p class="eyebrow">SUPERVISED FAILURE RECOVERY</p><h3>AntraDrishti Recovery Agent</h3></div><span id="recovery-source" class="agent-badge"></span></div>
+          <h4 id="recovery-title"></h4>
+          <p id="recovery-explanation" class="helper"></p>
+          <div id="recovery-ai" class="ai-explanation" hidden></div>
+          <div id="recovery-actions" class="recovery-actions"></div>
+          <p id="recovery-policy" class="recovery-policy"></p>
+        </section>
+        <div class="table-wrap"><table><thead><tr><th>Process</th><th>Task</th><th>Status</th><th>Duration</th><th>Peak memory</th></tr></thead><tbody id="task-table"></tbody></table></div>
+        <details class="log"><summary>Nextflow log</summary><pre id="run-log"></pre></details>
+      </section>
+    </section>
+  </main>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
