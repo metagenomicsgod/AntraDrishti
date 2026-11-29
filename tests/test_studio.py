@@ -52,6 +52,8 @@ class StudioHelpersTest(unittest.TestCase):
             "analysis_mode": "combined_16s_target_panel",
             "read_type": "short",
             "primer_status": "already_trimmed",
+            "silva_classifier": "/data/silva-classifier.qza",
+            "ion_target_results": "/data/target-species-results.tsv",
             "sequence_files": [
                 {"path": "/data/run.IonCode_0101.fastq"},
                 {"path": "/data/run.IonCode_0102.fastq"},
@@ -69,6 +71,8 @@ class StudioHelpersTest(unittest.TestCase):
             "analysis_mode": "combined_16s_target_panel",
             "read_type": "short",
             "primer_status": "already_trimmed",
+            "silva_classifier": "/data/silva-classifier.qza",
+            "ion_target_results": "/data/target-species-results.tsv",
             "sequence_files": [
                 {"path": "/mnt/e/source/run.IonCode_0103.fastq"},
                 {"path": "/mnt/e/source/run.IonCode_0104.fastq"},
@@ -88,6 +92,8 @@ class StudioHelpersTest(unittest.TestCase):
             "analysis_mode": "combined_16s_target_panel",
             "read_type": "short",
             "primer_status": "already_trimmed",
+            "silva_classifier": "/data/silva-classifier.qza",
+            "ion_target_results": "/data/target-species-results.tsv",
             "sequence_files": [
                 {"path": "/data/R_2026_07_10_Run01_Chip01.IonCode_0103.fastq"},
                 {"path": "/data/R_2026_07_10_Run01_Chip01.IonCode_0104.fastq"},
@@ -186,7 +192,18 @@ class StudioHelpersTest(unittest.TestCase):
                 {"path": "/data/sample1-16s.fastq", "sample_id": "1", "barcode": "102", "marker_type": "16s"},
             ],
         }
-        result = validate_payload(payload, check_files=False)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            temporary_root = Path(tmpdir)
+            reference_dir = temporary_root / "references" / "ion_target_species"
+            reference_dir.mkdir(parents=True)
+            (reference_dir / "Microbiome_health_panel_reference.fasta").write_text(
+                ">synthetic_target\nACGTACGTACGT\n", encoding="utf-8"
+            )
+            (reference_dir / "target_reference_metadata.tsv").write_text(
+                "reference_id\tspecies\nsynthetic_target\tSynthetic target\n", encoding="utf-8"
+            )
+            with patch.object(studio_server, "ROOT", temporary_root):
+                result = validate_payload(payload, check_files=False)
         self.assertTrue(result["valid"])
         self.assertFalse(any("cannot be mapped yet" in issue for issue in result["issues"]))
         self.assertIn("ion_target_reference", result["option_overrides"])
