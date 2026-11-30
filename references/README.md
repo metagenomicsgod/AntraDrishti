@@ -1,8 +1,20 @@
 # Reference database preparation
 
-Reference databases are intentionally not stored in the source repository.
-Keep each downloaded release under this directory and record its release,
-source, local path, and checksum in a project copy of `config/databases.yml`.
+Large reference databases are intentionally not stored in the source repository.
+The public SILVA classifier and the accession-documented public competitive
+Target Species reference are installed automatically by `bootstrap-linux.sh`
+or on the first Studio start. The installer downloads from the authoritative
+source or the versioned AntraDrishti release, verifies pinned SHA-256 checksums
+and writes the required provenance locally.
+It can also be run directly:
+
+```bash
+python3 bin/setup_references.py
+```
+
+Keep every additional downloaded release under this directory and record its
+release, source, local path, and checksum in a project copy of
+`config/databases.yml`.
 
 ## Combined-panel and generic 16S
 
@@ -25,7 +37,7 @@ with that classifier. Review the SILVA license before
 downloading. Do not substitute a placeholder text file for a QIIME artifact in
 a real run.
 
-After downloading, record its SHA-256 checksum:
+The automated installer verifies this SHA-256 checksum:
 
 ```bash
 sha256sum references/silva_classifier.qza
@@ -51,3 +63,24 @@ reference.
 The command fails before analysis when an entry is absent, still contains a
 placeholder, points to a missing path, or has a mismatched checksum for a
 file-backed reference.
+
+## Target Species reference
+
+The automated public bundle is assembled from 101 public NCBI GenBank `GCA`
+assemblies and includes its full source-accession table, checksums and NCBI data
+usage notice. It represents 66 of 72 verified public current panel labels and
+uses additional genomes as competitive decoys. It is a transparent research
+mapping reference, not a complete vendor-validated amplicon reference.
+
+Users may replace it with a compatible custom or licensed FASTA and matching
+metadata at the standard paths with one command:
+
+```bash
+python3 bin/setup_references.py \
+  --target-reference /path/to/licensed_target_reference.fasta \
+  --target-metadata /path/to/target_reference_metadata.tsv
+```
+
+A compatible vendor Target Species results table may instead be imported through
+Studio. The third supported route is the clearly labelled 16S panel research
+screen; it does not claim vendor-equivalent T-pool detection.

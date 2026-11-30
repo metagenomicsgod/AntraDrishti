@@ -75,3 +75,10 @@ else
   echo "Micromamba was not found. Run ./bootstrap-linux.sh --with-micromamba before using -profile conda." >&2
 fi
 echo "Before running the pipeline, load its Linux environment: source ./activate-linux.sh"
+
+# Install the pinned, redistributable taxonomy classifier from its authoritative
+# provider.  The 209 MB artifact cannot be stored in normal GitHub source, so
+# the installer verifies its SHA-256 digest before making it available.
+echo "Preparing the public SILVA and Target Species references..."
+python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/bin/setup_references.py"
+echo "Public reference setup is complete."

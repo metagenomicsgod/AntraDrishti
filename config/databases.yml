@@ -3,7 +3,9 @@
 silva_classifier:
   path: references/silva_classifier.qza
   release: "SILVA 138.2 SSURef NR99 uniform full-length; QIIME 2 2025.7"
-  source: https://www.arb-silva.de/current-release/QIIME2/2025.7/SSU/full-length/uniform
+  source: https://www.arb-silva.de/fileadmin/silva_databases/release_138.2/QIIME2/2025.7/SSU/full-length/uniform/SILVA138.2_SSURef_NR99_uniform_classifier_full-length.qza
+  license: "CC BY 4.0"
+  license_url: https://creativecommons.org/licenses/by/4.0/
   sha256: a2bd4920bb8ed9748bfca07286da0a01b80de15e4ffb0b716e19a76f0152ff8e
 gtdb_ssu:
   path: references/gtdb_ssu_classifier.qza
@@ -24,6 +26,8 @@ ion_target_species_reference:
   path: references/ion_target_species/Microbiome_health_panel_reference.fasta
   metadata: references/ion_target_species/target_reference_metadata.tsv
   catalogue: references/ion_target_species/panel_species.tsv
-  release: "User-supplied whole-genome competitive reference; 3,338 records; 66/72 verified public panel labels"
-  source: "User-supplied Microbiome_health_panel_reference.fasta; original vendor provenance and license require local verification"
+  release: "AntraDrishti public competitive Target Species reference v1; 101 GenBank assemblies; 3,338 records; 66/72 verified public panel labels"
+  source: https://github.com/metagenomicsgod/AntraDrishti/releases/download/v0.7.1/antradrishti-target-reference-v1.tar.gz
+  source_policy: https://www.ncbi.nlm.nih.gov/home/about/policies/
+  scope: "Research competitive whole-genome mapping reference; not a vendor-validated amplicon reference"
   sha256: 8edb0a914232fef041d1195b43aa1f3bcb582492c650cc6d3d0740b7a9365712

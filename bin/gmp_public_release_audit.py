@@ -26,7 +26,9 @@ ALLOWED_SYNTHETIC_FILES = {"tests/smoke/reads.fastq"}
 LOCAL_PATH_PATTERNS = (
     re.compile(r"[A-Za-z]:\\Users\\[^\\\s]+", re.IGNORECASE),
     re.compile(r"/mnt/[a-z]/Users/[^/\s]+", re.IGNORECASE),
-    re.compile(r"/home/(?!USER\b|user\b)[A-Za-z0-9._-]+/"),
+    # Require a path boundary so URLs such as ncbi.nlm.nih.gov/home/about/ are
+    # not mistaken for Linux home directories.
+    re.compile(r"(?<![A-Za-z0-9._-])/home/(?!USER\b|user\b)[A-Za-z0-9._-]+/"),
 )
 SECRET_PATTERNS = (
     re.compile(r"-----BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY-----"),

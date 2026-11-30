@@ -113,6 +113,12 @@ chmod +x bootstrap-linux.sh
 source ./activate-linux.sh
 ```
 
+The bootstrap command also downloads the pinned SILVA 138.2 classifier and the
+accession-documented public competitive Target Species reference, verifies their
+SHA-256 checksums and records source/license notices. A later Studio launch
+repeats this check and installs missing public references automatically. No
+classifier or reference path entry is required in Studio.
+
 Execution profiles currently include `local`, `docker`, `apptainer`, and `slurm`.
 The `local`, `docker`, `apptainer`, and `slurm` profiles expect tools to be
 provisioned externally. The bootstrap command above installs Micromamba for
@@ -247,13 +253,26 @@ nextflow run main.nf \
 BAM libraries are retained for SAMtools QC and converted reproducibly to FASTQ
 with `samtools fastq` before DADA2, fastp, taxonomic or functional analysis.
 
-For raw Target Species reads, obtain a compatible target FASTA from
-the licensed Ion Reporter/Torrent Suite resources. Fill
-`target_reference_metadata.tsv` with every packaged target (`reference_id`,
-`species_name`, optional `taxid`, `amplicon_count`, and `ambiguity_group`). The
-pipeline reports all rows, including undetected targets, and normalizes mapped
-counts by amplicon count and sample depth. The kit guide does not publish the
-73-name/reference list; it is downloaded from the vendor analysis software.
+For raw Target Species reads, AntraDrishti installs its public competitive
+whole-genome reference automatically. It was assembled from 101 public GenBank
+`GCA` assemblies and includes 3,338 sequence records plus complete accession
+provenance. It represents 66 of 72 verified public current panel labels; missing
+targets remain explicit zero rows, and off-panel genomes act only as competitive
+decoys. This is a research mapping reference, not a complete vendor-validated
+amplicon reference.
+
+Install a compatible custom/licensed reference and its metadata at
+AntraDrishti's standard local paths in one command:
+
+```bash
+python3 bin/setup_references.py \
+  --target-reference /path/to/licensed_target_reference.fasta \
+  --target-metadata /path/to/target_reference_metadata.tsv
+```
+
+Large local files remain excluded from Git; the public bundle is distributed as
+a versioned GitHub Release asset. A compatible vendor Target Species result table
+can be selected in Studio instead.
 
 When neither vendor result tables nor the exact target reference are available,
 AntraDrishti can run an explicitly labelled 16S panel research screen:

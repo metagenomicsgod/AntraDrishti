@@ -61,6 +61,23 @@ elif curl -fsS --max-time 2 "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&
   exit 0
 fi
 
+# A fresh public clone has no large database artifacts.  Install the pinned
+# CC-BY SILVA classifier automatically so Studio users do not have to discover
+# paths, releases, or checksums manually.  Set this variable to 0 only for an
+# intentionally offline installation.
+if [[ ! -s "$ROOT/references/silva_classifier.qza" || \
+      ! -s "$ROOT/references/ion_target_species/Microbiome_health_panel_reference.fasta" || \
+      ! -s "$ROOT/references/ion_target_species/target_reference_metadata.tsv" ]]; then
+  if [[ "${ANTRADRISHTI_AUTO_INSTALL_REFERENCES:-1}" == "1" ]]; then
+    echo "A public reference is not installed; downloading and verifying required references now."
+    if ! python3 "$ROOT/bin/setup_references.py"; then
+      echo "WARNING: Public references could not be installed automatically. Studio will open, but the affected analysis branch requires network access or manually installed references." >&2
+    fi
+  else
+    echo "Automatic reference installation is disabled; analysis requires locally installed reference files." >&2
+  fi
+fi
+
 if [[ "$MODE" == "--foreground" ]]; then
   echo "Starting AntraDrishti Studio in foreground mode on ${HOST}:${PORT}"
   echo "Press Ctrl+C once when you want to stop Studio."

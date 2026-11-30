@@ -11,6 +11,9 @@ This checklist defines what may enter the public AntraDrishti repository.
 - documentation and empty input templates
 - small synthetic test fixtures
 - public reporting catalogues with recorded provenance
+- separately versioned reference release assets assembled from public accessioned
+  data, with source-accession manifests, checksums, usage notices and explicit
+  scientific scope
 
 ## Excluded
 
@@ -18,7 +21,8 @@ This checklist defines what may enter the public AntraDrishti repository.
 - participant metadata, identifiers and local samplesheets
 - `work/`, `results/`, `studio-data/`, logs and generated reports
 - downloaded SILVA/QIIME artifacts and other reference databases
-- user-supplied or vendor-restricted Target Species references
+- user-supplied or vendor-restricted Target Species references without verified
+  public accessions and documented redistribution provenance
 - machine diagnostics, absolute local paths and credentials
 
 Before every release:
