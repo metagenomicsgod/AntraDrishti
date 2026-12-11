@@ -580,6 +580,11 @@ def _ion_target_evidence(report: dict, target_mapping_items: list, target_refere
                 f'<td style="background:rgba(13,91,72,{alpha:.3f})" title="{_esc(row.get("species"))} · {_esc(_clean_library_sample(library))}: {value * 100:.5f}%">{label}</td>'
             )
         heatmap_rows.append(f'<tr><th><em>{_esc(row.get("species"))}</em></th>{"".join(cells)}</tr>')
+    # Colour key using the same mapping as the cells (alpha grows with the fourth root of abundance).
+    heatmap_scale = '<div class="heat-scale"><strong>Colour scale</strong><em>within-library abundance</em>' + "".join(
+        f'<span><i style="background:rgba(13,91,72,{(0.04 if value <= 0 else min(0.95, 0.16 + (value ** 0.25) * 0.78)):.3f})"></i>{label}</span>'
+        for value, label in ((0, "0"), (0.0001, "0.01%"), (0.001, "0.1%"), (0.01, "1%"), (0.1, "10%"), (0.5, "50%"), (1.0, "100%"))
+    ) + "</div>"
 
     missing_notice = ""
     if missing:
@@ -633,7 +638,7 @@ def _ion_target_evidence(report: dict, target_mapping_items: list, target_refere
     <div class="evidence-note"><strong>Evidence definition</strong><span>Counts are reads aligned to the competitive reference and aggregated across all scaffolds assigned to a panel species. A non-zero count is read support, not a vendor-calibrated clinical detection call.</span></div>
     <section aria-labelledby="target-ranking"><div class="section-heading"><div><span class="section-kicker">Absolute evidence</span><h2 id="target-ranking">Leading target-species read counts</h2></div><a class="text-link" href="ion/target_species/target_species/target_species_raw_counts.tsv">Download raw matrix →</a></div><article class="panel target-bars">{bars}</article></section>
     <section aria-labelledby="target-heatmap"><div class="section-heading"><div><span class="section-kicker">Within-library composition</span><h2 id="target-heatmap">Target Species abundance heatmap</h2></div><a class="text-link" href="ion/target_species/target_species/target_species_wide.tsv">Download normalized matrix →</a></div>
-    <div class="table-wrap target-heatmap-wrap"><table class="target-heatmap"><thead>{heatmap_group_row}<tr><th>Species</th>{heatmap_header}</tr></thead><tbody>{''.join(heatmap_rows)}</tbody></table></div><p class="note">The heatmap shows the twelve targets with the greatest total raw-read support. Values are normalized within reportable panel mappings for each T-pool library.</p></section>
+    <div class="table-wrap target-heatmap-wrap"><table class="target-heatmap"><thead>{heatmap_group_row}<tr><th>Species</th>{heatmap_header}</tr></thead><tbody>{''.join(heatmap_rows)}</tbody></table></div>{heatmap_scale}<p class="note">The heatmap shows the twelve targets with the greatest total raw-read support. Values are normalized within reportable panel mappings for each T-pool library.</p></section>
     <section aria-labelledby="target-associations"><div class="section-heading"><div><span class="section-kicker">Research interpretation</span><h2 id="target-associations">Target-species roles and reported research associations</h2></div><span class="badge warn">RESEARCH USE ONLY</span></div>
     <div class="alert warning"><strong>Detection does not establish a disease or healthy state.</strong> These entries summarize organism roles and reported research contexts. They do not provide diagnosis, causality, treatment selection or individual risk. Strain, anatomical site, abundance, controls, medications and study design must be considered.</div>
     <div class="context-tools"><label for="target-context-sample">Sample</label><select id="target-context-sample">{sample_options}</select><label for="target-context-filter">Search the panel</label><input id="target-context-filter" type="search" placeholder="Species, role, condition or evidence type"><label class="context-check"><input id="target-context-detected" type="checkbox"> Show detected species only</label></div>
@@ -848,7 +853,10 @@ def _group_block(groups: dict, key: str, title: str) -> str:
                 + ", ".join(_clean_library_sample(str(value)) for value in target["not_assessable"]) + ".")
     src = html.escape(f"statistics/group_summary/{page}", quote=True)
     anchor = f"group-{key.replace('_', '-')}"
-    return f'''<section class="group-block" aria-labelledby="{anchor}"><div class="section-heading"><div><span class="section-kicker">Study groups &middot; {_esc(groups.get('group_column'))} column</span><h2 id="{anchor}">{_esc(title)}</h2></div><a class="text-link" href="{src}">Open in a full page &rarr;</a></div>
+    workbook = groups.get("workbook")
+    workbook_link = (f'<a class="text-link" href="{html.escape("statistics/group_summary/" + str(workbook), quote=True)}" download>Download Excel workbook &darr;</a> &middot; '
+                     if workbook else "")
+    return f'''<section class="group-block" aria-labelledby="{anchor}"><div class="section-heading"><div><span class="section-kicker">Study groups &middot; {_esc(groups.get('group_column'))} column</span><h2 id="{anchor}">{_esc(title)}</h2></div><span>{workbook_link}<a class="text-link" href="{src}">Open in a full page &rarr;</a></span></div>
     <div class="group-chips">{chips}</div>
     <div class="evidence-note"><strong>Descriptive, not inferential</strong><span>{_esc(GROUP_BLOCK_NOTES.get(key, ''))} Formal tests are in the Diversity and Differential abundance views.{(' ' + _esc(note)) if note else ''}</span></div>
     <iframe class="group-view" title="{_esc(title)}" src="{src}" loading="lazy"></iframe></section>'''
@@ -1235,6 +1243,7 @@ table{{border-collapse:separate;border-spacing:0;width:100%;background:white}}th
 iframe{{display:block;width:100%;border:1px solid var(--line);border-radius:12px;background:white;box-shadow:0 8px 26px #151b420b}}iframe.tree-view{{height:1180px}}iframe.taxonomy-view{{height:1120px}}iframe.function-view{{height:1550px}}.target-heatmap thead th[colspan]{{writing-mode:horizontal-tb;transform:none;height:auto;text-align:center;position:static}}
 iframe.group-view{{width:100%;height:1400px;border:1px solid #dfe6e3;border-radius:8px;background:white}}
 .group-block{{margin-top:2rem;padding-top:1.4rem;border-top:2px solid #dfe6e3}}.group-chips{{display:flex;flex-wrap:wrap;gap:.5rem;margin:.2rem 0 .8rem}}
+.heat-scale{{display:flex;flex-wrap:wrap;align-items:center;gap:.25rem .6rem;margin:.5rem 0 .2rem;font-size:.78rem;color:var(--muted)}}.heat-scale em{{font-style:normal}}.heat-scale span{{display:inline-flex;align-items:center;gap:.25rem}}.heat-scale i{{display:inline-block;width:1.8rem;height:.8rem;border:1px solid var(--line)}}
 .group-chip{{display:inline-flex;align-items:center;gap:.25rem;padding:.25rem .7rem;border:1px solid #dfe6e3;border-radius:999px;background:white;font-size:.88rem}}.group-dot{{display:inline-block;width:.65rem;height:.65rem;border-radius:50%;margin-right:.35rem;vertical-align:0}}
 iframe.diversity-view,iframe.target-diversity-view{{height:1180px}}iframe.ancombc2-view{{height:1050px}}
 details{{background:white;border:1px solid var(--line);border-radius:13px;padding:1rem 1.1rem}}summary{{cursor:pointer;font-weight:700;color:var(--brand2)}}details table{{margin-top:.8rem}}.note{{color:var(--muted);font-size:.9rem}}footer{{max-width:1440px;margin:auto;padding:1.35rem 2rem 2rem;color:#cbd2e8;background:linear-gradient(90deg,var(--nav),#1b3d49);border-top:3px solid var(--saffron)}}footer strong{{color:#fff}}a{{color:#117b74}}

@@ -17,6 +17,7 @@ import json
 import math
 from pathlib import Path
 
+from gmp_export import EXPORT_CSS, EXPORT_SCRIPT
 from gmp_labels import label_note, short_sample_labels
 
 
@@ -144,7 +145,7 @@ def nsti_section(samples: list[str], labels: dict[str, str], nsti: dict[str, flo
         '<p class="caption">Weighted Nearest Sequenced Taxon Index: the read-weighted distance between each sample\'s ASVs and the '
         'closest reference genome. Lower values mean predictions rest on closely related sequenced genomes; samples with clearly '
         'higher values than the rest of the cohort deserve more caution.</p>'
-        f'<div class="plot"><svg viewBox="0 0 {width} {height}" width="{width}" height="{height}" role="img" aria-label="Weighted NSTI per sample">{"".join(rows)}</svg></div></section>'
+        f'<div class="plot"><svg viewBox="0 0 {width} {height}" width="{width}" height="{height}" role="img" aria-label="Weighted NSTI per sample" data-export-name="weighted NSTI per sample">{"".join(rows)}</svg></div></section>'
     )
 
 
@@ -208,12 +209,16 @@ def render(method: str, evidence: str, tables: dict[str, Path], output: Path) ->
     for column, label in enumerate(labels):
         x = 300 + column * heat_cell_w + heat_cell_w / 2
         heat.append(f'<text x="{x:.1f}" y="{label_room-8}" transform="rotate(-50 {x:.1f} {label_room-8})">{html.escape(mid_name(label, 22))}<title>{html.escape(samples[column])}</title></text>')
-    legend_y = label_room + heat_cell_h * len(top) + 22
-    heat.append(f'<text class="value" x="300" y="{legend_y+10}">Below pathway mean</text>')
+    legend_y = label_room + heat_cell_h * len(top) + 14
+    heat_w = max(heat_w, 640)
+    heat.append(f'<text class="value" x="292" y="{legend_y+10}" text-anchor="end">Colour scale (row z-score) · Below pathway mean</text>')
     for step in range(9):
         z = (step - 4) / 2
-        heat.append(f'<rect x="{410+step*14}" y="{legend_y}" width="13" height="12" fill="{"#B33A3A" if z >= 0 else "#2B6CB0"}" fill-opacity="{min(.9, .18 + abs(z) * .25):.2f}"/>')
-    heat.append(f'<text class="value" x="{410+9*14+8}" y="{legend_y+10}">Above pathway mean</text>')
+        sx = 300 + step * 22
+        heat.append(f'<rect x="{sx}" y="{legend_y}" width="21" height="12" fill="{"#B33A3A" if z >= 0 else "#2B6CB0"}" fill-opacity="{min(.9, .18 + abs(z) * .25):.2f}"/>')
+        if step % 2 == 0:
+            heat.append(f'<text class="value" x="{sx+10.5}" y="{legend_y+25}" text-anchor="middle">{z:+.0f}</text>' if z else f'<text class="value" x="{sx+10.5}" y="{legend_y+25}" text-anchor="middle">0</text>')
+    heat.append(f'<text class="value" x="{300+9*22+8}" y="{legend_y+10}">Above pathway mean</text>')
 
     # Composition: pooled cohort bar first, then one bar per sample.
     composition_keys = ranked[:10]
@@ -264,11 +269,11 @@ def render(method: str, evidence: str, tables: dict[str, Path], output: Path) ->
 </style></head><body><header><h1>{html.escape(method)} functional profile</h1><p>{html.escape(wording["subtitle"])} &middot; {len(samples)} samples{f" with a prediction ({len(unpredicted)} without)" if unpredicted else ""}</p></header><div class="metrics">{metrics}</div>{scope_panel}
 <section><h2 id="rank-title">Leading pathways — pooled cohort</h2><p class="caption">Choose the pooled cohort or one sample. For a sample, bars show its own values and the dark tick marks the pooled cohort mean for comparison. Values are {html.escape(wording["unit"])} (% of the profile).{label_caption}</p>
 <div class="picker"><label for="sample-pick">Show</label><select id="sample-pick">{options}</select></div>
-<div class="plot"><svg id="rank" viewBox="0 0 960 420" width="960" height="420" role="img" aria-labelledby="rank-title"></svg></div>
+<div class="plot"><svg id="rank" viewBox="0 0 960 420" width="960" height="420" role="img" aria-labelledby="rank-title" data-export-name="{html.escape(method)} leading functions"></svg></div>
 <div class="key"><span><i style="background:#2B6CB0"></i>Selected values</span><span id="mean-key"><i style="background:#1D2A33;width:3px"></i>Pooled cohort mean</span></div></section>
 {nsti_section(samples, label_map, nsti)}
-<section><h2>Pathway pattern by sample</h2><p class="caption">Each row is compared with its own mean across samples (row-standardized): red is above that pathway's mean, blue below; stronger colour is further away. Hover for exact values.</p><div class="plot"><svg viewBox="0 0 {heat_w} {heat_h}" width="{heat_w}" height="{heat_h}" role="img" aria-label="Pathway abundance heatmap">{''.join(heat)}</svg></div></section>
-<section><h2>Functional composition — pooled and per sample</h2><p class="caption">The outlined first bar is the pooled cohort mean; each following bar is one sample. The top 10 pathways are renormalized within the displayed set; the percentage above each bar is their combined share of the complete profile, so omitted pathways are neither hidden nor visually inflated.</p><div class="plot"><svg viewBox="0 0 {comp_w} {comp_h}" width="{comp_w}" height="{comp_h}" role="img" aria-label="Top pathway composition, pooled cohort and per sample">{''.join(comp)}</svg></div><div class="legend">{legend}</div></section>
+<section><h2>Pathway pattern by sample</h2><p class="caption">Each row is compared with its own mean across samples (row-standardized): red is above that pathway's mean, blue below; stronger colour is further away. Hover for exact values.</p><div class="plot"><svg viewBox="0 0 {heat_w} {heat_h}" width="{heat_w}" height="{heat_h}" role="img" aria-label="Pathway abundance heatmap" data-export-name="{html.escape(method)} pathway heatmap">{''.join(heat)}</svg></div></section>
+<section><h2>Functional composition — pooled and per sample</h2><p class="caption">The outlined first bar is the pooled cohort mean; each following bar is one sample. The top 10 pathways are renormalized within the displayed set; the percentage above each bar is their combined share of the complete profile, so omitted pathways are neither hidden nor visually inflated.</p><div class="plot"><svg viewBox="0 0 {comp_w} {comp_h}" width="{comp_w}" height="{comp_h}" role="img" aria-label="Top pathway composition, pooled cohort and per sample" data-export-name="{html.escape(method)} functional composition">{''.join(comp)}</svg></div><div class="legend">{legend}</div></section>
 <footer>{html.escape(wording["footer"])}</footer>
 <script>
 const F={payload},NS='http://www.w3.org/2000/svg';
@@ -276,7 +281,7 @@ function el(n,a={{}},t=''){{const x=document.createElementNS(NS,n);Object.entrie
 function cut(s,n){{s=s.replace(/_/g,' ');return s.length>n?s.slice(0,n-1)+'…':s}}
 function draw(index){{const svg=document.getElementById('rank');while(svg.firstChild)svg.removeChild(svg.firstChild);const pooled=index<0,vals=pooled?F.means:F.values[index],order=vals.map((v,i)=>i).sort((a,b)=>vals[b]-vals[a]).slice(0,15),L=330,R=80,T=14,rowH=26,W=960-L-R,hi=Math.max(...order.map(i=>Math.max(vals[i],F.means[i])),1e-9)*1.08;svg.setAttribute('viewBox','0 0 960 '+(T+rowH*order.length+16));svg.setAttribute('height',T+rowH*order.length+16);order.forEach((fi,ri)=>{{const y=T+ri*rowH,w=W*vals[fi]/hi,name=F.features[fi];const t=el('text',{{x:L-8,y:y+15,'text-anchor':'end'}},cut(name,52));t.append(el('title',{{}},name));svg.append(t);const r=el('rect',{{x:L,y:y+2,width:Math.max(w,.5),height:17,rx:2,fill:'#2B6CB0'}});r.append(el('title',{{}},name+' · '+(pooled?'pooled mean ':F.samples[index]+' ')+vals[fi].toFixed(3)+'% · cohort mean '+F.means[fi].toFixed(3)+'%'));svg.append(r);svg.append(el('text',{{x:L+w+6,y:y+15,class:'value'}},vals[fi].toFixed(2)+'%'));if(!pooled){{const mx=L+W*F.means[fi]/hi;svg.append(el('line',{{x1:mx,x2:mx,y1:y,y2:y+21,stroke:'#1D2A33','stroke-width':2.5}}))}}}});document.getElementById('rank-title').textContent='Leading pathways — '+(pooled?'pooled cohort':F.labels[index]);document.getElementById('mean-key').style.visibility=pooled?'hidden':'visible'}}
 document.getElementById('sample-pick').addEventListener('change',e=>draw(Number(e.target.value)));draw(-1);
-</script></body></html>"""
+</script><style>{EXPORT_CSS}</style><script>{EXPORT_SCRIPT}</script></body></html>"""
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(document, encoding="utf-8")
     return {"method": method, "evidence": evidence, "samples": len(all_samples), "samples_with_prediction": len(samples), "samples_without_prediction": unpredicted, "tables": table_counts, "weighted_nsti_samples": len(nsti), "viewer": output.name}

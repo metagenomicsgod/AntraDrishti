@@ -60,6 +60,28 @@ class GroupSummaryTest(unittest.TestCase):
             function_page = (output / "group_function.html").read_text(encoding="utf-8")
             sixteen_page = (output / "group_16s.html").read_text(encoding="utf-8")
             genus_table = (output / "group_16s_genus.tsv").read_text(encoding="utf-8")
+            target_page = (output / "group_target.html").read_text(encoding="utf-8")
+            import zipfile
+            with zipfile.ZipFile(output / "group_summary.xlsx") as workbook:
+                self.assertIsNone(workbook.testzip())
+                book_xml = workbook.read("xl/workbook.xml").decode("utf-8")
+                sheet_xml = "".join(workbook.read(name).decode("utf-8") for name in workbook.namelist() if name.startswith("xl/worksheets/"))
+        # Excel workbook: every group table, numeric cells, evidence wording kept.
+        self.assertEqual(summary["workbook"], "group_summary.xlsx")
+        for sheet in ("About", "Sample groups", "16S genus by group", "16S alpha by sample", "16S MetaCyc by group"):
+            self.assertIn(f'name="{sheet}"', book_xml)
+        self.assertIn("Predicted functional potential (PICRUSt2, from 16S)", sheet_xml)
+        self.assertRegex(sheet_xml, r'<c r="C2"><v>[0-9.]+</v></c>')
+        # Figures and tables carry download hooks; heat-coloured tables carry a colour scale.
+        self.assertIn('data-export-name="Mean genus composition per group"', sixteen_page)
+        self.assertIn('data-export-name="16S genus by group"', sixteen_page)
+        self.assertIn('class="heat-scale"', sixteen_page)
+        self.assertIn("Colour scale", function_page)
+        self.assertIn("data-print-page", sixteen_page)
+        self.assertIn('href="group_summary.xlsx"', sixteen_page)
+        # The per-sample Target heatmap is an exportable figure with its scale drawn inside it.
+        self.assertIn('<svg viewBox', target_page.split('data-export-name="Target Species per-sample heatmap by study group"')[0][-400:])
+        self.assertIn("Colour scale: within-library abundance (%)", target_page)
         # One page per analysis, embedded in that analysis's report tab.
         self.assertEqual(summary["pages"], {"sixteen_s": "group_16s.html", "target_species": "group_target.html",
                                             "functions": "group_function.html"})
