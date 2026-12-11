@@ -161,32 +161,42 @@ def combined_panel_run_label(run_key: str) -> str:
 def infer_combined_panel_pairs(files: list[Any]) -> list[dict[str, Any]]:
     """Assign alternating Target/16S barcodes within each sequencing run.
 
-    Explicit metadata remains authoritative. Unassigned files are de-duplicated
-    by filename so copying a selected file into the Studio workspace replaces
-    its original path instead of creating a second logical library.
+    Explicit metadata remains authoritative. Files are de-duplicated by
+    filename before automatic or metadata-driven assignment so pasting the
+    same path twice, or copying a selected file into the Studio workspace,
+    cannot create a second logical library. The later path wins while useful
+    metadata already attached to the earlier item is retained.
     """
     raw_items = [dict(item) if isinstance(item, dict) else {"path": str(item)} for item in files]
     if not raw_items:
         return raw_items
 
+    deduplicated: list[dict[str, Any]] = []
+    positions: dict[str, int] = {}
+    for item in raw_items:
+        path = str(item.get("path", "")).strip()
+        filename = Path(path.replace("\\", "/")).name.lower()
+        key = filename or path.replace("\\", "/").lower()
+        if key and key in positions:
+            existing = deduplicated[positions[key]]
+            merged = dict(existing)
+            merged.update({field: value for field, value in item.items() if value not in (None, "")})
+            merged["path"] = path or str(existing.get("path", ""))
+            deduplicated[positions[key]] = merged
+        else:
+            if key:
+                positions[key] = len(deduplicated)
+            deduplicated.append(item)
+
     explicit_items: list[dict[str, Any]] = []
     automatic_items: list[dict[str, Any]] = []
-    automatic_positions: dict[str, int] = {}
     accepted_markers = {"16s", "target", "target_species", "target-species", "target species"}
-    for item in raw_items:
+    for item in deduplicated:
         marker = str(item.get("marker_type", "")).strip().lower()
         if str(item.get("sample_id", "")).strip() or marker in accepted_markers:
             explicit_items.append(item)
             continue
-        filename = Path(str(item.get("path", "")).replace("\\", "/")).name.lower()
-        if filename and filename in automatic_positions:
-            # The later item is the Studio-owned copy appended after the source
-            # path. Prefer it while retaining the original order.
-            automatic_items[automatic_positions[filename]] = item
-        else:
-            if filename:
-                automatic_positions[filename] = len(automatic_items)
-            automatic_items.append(item)
+        automatic_items.append(item)
 
     grouped: dict[str, list[tuple[dict[str, Any], int]]] = {}
     for item in automatic_items:
@@ -400,8 +410,20 @@ def score_primer_catalogue(sequences: list[str], direction: str) -> list[dict[st
     return sorted(scored, key=lambda item: (item["score"], len(item["sequence"])), reverse=True)
 
 
+def _bam_reader():
+    """Load bin/gmp_bam_reader.py (standard library only) without changing sys.path."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("gmp_bam_reader", ROOT / "bin" / "gmp_bam_reader.py")
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
 def read_fastq_sequences(path: str, limit: int = 5000) -> list[str]:
     source = native_path(path)
+    if source.name.lower().endswith(".bam"):
+        return _bam_reader().read_bam_sequences(source, limit)
     opener = gzip.open if source.name.lower().endswith(".gz") else open
     sequences: list[str] = []
     with opener(source, "rt", encoding="utf-8", errors="replace") as handle:
@@ -446,8 +468,9 @@ def detect_primers(payload: dict[str, Any]) -> dict[str, Any]:
     r2_sequences: list[str] = []
     inspected = 0
     for row in candidate_rows[:3]:
-        if row["r1"]:
-            r1_sequences.extend(read_fastq_sequences(row["r1"], 5000))
+        if row["r1"] or row.get("bam"):
+            # Ion BAM exports are single-end; treat them like R1.
+            r1_sequences.extend(read_fastq_sequences(row["r1"] or row["bam"], 5000))
         if row["r2"]:
             r2_sequences.extend(read_fastq_sequences(row["r2"], 5000))
         inspected += 1
@@ -1048,10 +1071,22 @@ def launch_run(payload: dict[str, Any]) -> dict[str, Any]:
     validation = validate_payload(payload, check_files=True)
     if not validation["valid"]:
         raise ValueError("\n".join(validation["issues"]))
+    preflight = None
+    preflight_id = str(payload.get("preflight_id") or "").strip()
+    if preflight_id:
+        preflight = preflight_state(preflight_id)
+        if preflight.get("status") == "FAIL" and not payload.get("preflight_acknowledged"):
+            raise ValueError(
+                "The pre-run data check failed for some libraries. Review the check results, fix the data or "
+                "barcode assignment, or confirm that you want to run anyway."
+            )
     base_id = safe_slug(str(payload.get("project_name", "analysis")))
     run_id = f"{datetime.now():%Y%m%d-%H%M%S}-{base_id}"
     run_dir = RUNS / run_id
     run_dir.mkdir(parents=True)
+    if preflight:
+        # Keep the check with the run so the report's provenance shows what was known at launch.
+        (run_dir / "preflight_check.json").write_text(json.dumps(preflight, indent=2), encoding="utf-8")
     write_csv(run_dir / "samplesheet.csv", SAMPLESHEET_FIELDS, validation["libraries"])
     write_csv(run_dir / "metadata.csv", METADATA_FIELDS, validation["metadata"])
     effective_payload = dict(payload)
@@ -1068,6 +1103,10 @@ def launch_run(payload: dict[str, Any]) -> dict[str, Any]:
         "libraries": len(validation["libraries"]), "warnings": validation["warnings"],
         "option_overrides": validation.get("option_overrides", {}),
         "command": command, "report_url": None, "portable_report_url": None,
+        "preflight": ({
+            "id": preflight_id, "status": preflight.get("status"), "counts": preflight.get("counts"),
+            "acknowledged": bool(payload.get("preflight_acknowledged")),
+        } if preflight else None),
     }
     write_state(run_id, state)
     log_handle = (run_dir / "nextflow.log").open("w", encoding="utf-8", buffering=1)
@@ -1591,6 +1630,88 @@ def monitor_download(download_id: str, process: subprocess.Popen[str], log_handl
             DOWNLOAD_PROCESSES.pop(download_id, None)
 
 
+PREFLIGHT = STATE / "preflight"
+PREFLIGHT_PROCESSES: dict[str, subprocess.Popen[str]] = {}
+
+
+def qiime_environment() -> Path | None:
+    """Return the bin directory of a Conda environment that has q2-feature-classifier."""
+    override = os.environ.get("ANTRADRISHTI_QIIME_BIN", "").strip()
+    candidates = [Path(override)] if override else []
+    cache = Path.home() / ".cache" / "gut-microbiome-pipeline" / "conda"
+    candidates += sorted(cache.glob("*/bin")) + sorted((ROOT / "work" / "conda").glob("*/bin"))
+    for bin_dir in candidates:
+        if (bin_dir / "python").exists() and list(bin_dir.parent.glob("lib/python3.*/site-packages/q2_feature_classifier")):
+            return bin_dir
+    return None
+
+
+def preflight_entries(payload: dict[str, Any]) -> list[dict[str, str]]:
+    """One entry per library that will actually run, with the pool role the pipeline will use.
+
+    Validation drops incomplete combined-panel pairs, so its library list (not the
+    raw samplesheet) is used: the check covers exactly what the analysis will see.
+    """
+    entries = []
+    for row in validate_payload(payload, check_files=False)["libraries"]:
+        path = row.get("r1") or row.get("bam") or ""
+        if not path:
+            continue
+        marker = row.get("marker_type", "")
+        role = "16s" if marker == "16s" else "target" if marker == "target_species" else "unknown"
+        entries.append({"library_id": row["library_id"], "sample_id": row["sample_id"], "role": role, "path": path})
+    return entries
+
+
+def preflight_state(check_id: str) -> dict[str, Any]:
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", check_id):
+        raise FileNotFoundError(check_id)
+    path = PREFLIGHT / check_id / "preflight.json"
+    if not path.exists():
+        raise FileNotFoundError(check_id)
+    state = json.loads(path.read_text(encoding="utf-8"))
+    with PROCESS_LOCK:
+        process = PREFLIGHT_PROCESSES.get(check_id)
+    if state.get("state") != "complete" and (process is None or process.poll() is not None):
+        log = path.parent / "preflight.log"
+        tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-5:] if log.exists() else []
+        state.update(state="failed", error="The check stopped before finishing. " + " ".join(tail)[-400:])
+    state["id"] = check_id
+    return state
+
+
+def launch_preflight(payload: dict[str, Any]) -> dict[str, Any]:
+    """Start the pre-run identity, pairing and depth check in the background."""
+    payload, _ = apply_automatic_defaults(payload)
+    entries = preflight_entries(payload)
+    if not entries:
+        raise ValueError("Add FASTQ or FASTA files before running the data check (BAM files are not sampled).")
+    check_id = f"{datetime.now():%Y%m%d-%H%M%S}-{safe_slug(str(payload.get('project_name') or 'check'))}"
+    job_dir = PREFLIGHT / check_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    (job_dir / "libraries.json").write_text(json.dumps(entries, indent=2), encoding="utf-8")
+    output = job_dir / "preflight.json"
+    output.write_text(json.dumps({"state": "starting", "done": 0, "total": len(entries)}), encoding="utf-8")
+    bin_dir = qiime_environment()
+    classifier = str(payload.get("silva_classifier") or "").strip()
+    python = str(bin_dir / "python") if bin_dir else sys.executable
+    command = [python, str(ROOT / "bin" / "gmp_preflight.py"), "--libraries", str(job_dir / "libraries.json"),
+               "--output", str(output), "--jobs", "2"]
+    if bin_dir and classifier:
+        command += ["--classifier", str(native_path(classifier))]
+    environment = dict(os.environ)
+    if bin_dir:
+        # QIIME 2 plugins (for example R-based ones) expect the environment's tools on PATH.
+        environment["PATH"] = f"{bin_dir}{os.pathsep}{environment.get('PATH', '')}"
+    log_handle = (job_dir / "preflight.log").open("w", encoding="utf-8")
+    process = subprocess.Popen(command, cwd=str(job_dir), stdout=log_handle, stderr=subprocess.STDOUT,
+                               text=True, env=environment)
+    log_handle.close()
+    with PROCESS_LOCK:
+        PREFLIGHT_PROCESSES[check_id] = process
+    return {"id": check_id, "libraries": len(entries), "identity_check": bool(bin_dir and classifier)}
+
+
 def launch_accession_download(payload: dict[str, Any]) -> dict[str, Any]:
     raw_accessions = payload.get("accessions") or []
     if isinstance(raw_accessions, str):
@@ -1653,6 +1774,76 @@ MIME = {
 }
 UPLOAD_SUFFIXES = (".fastq.gz", ".fq.gz", ".fasta.gz", ".fa.gz", ".fastq", ".fq", ".fasta", ".fa", ".bam")
 TABLE_UPLOAD_SUFFIXES = (".csv", ".tsv", ".txt", ".xlsx", ".xls")
+FOLDER_SCAN_LIMIT = 5000
+FOLDER_SCAN_MAX_DEPTH = 4
+FOLDER_SCAN_SKIP = {"work", ".nextflow", "studio-data", "node_modules", ".git", "__pycache__"}
+
+
+def scan_sequence_folder(folder: str, recursive: bool = True) -> dict:
+    """List sequence files in a folder so they are used in place, never copied.
+
+    Paths are returned in the notation the user typed (a Windows ``C:\\`` path
+    stays a Windows path) because validation already converts them with
+    ``native_path``. Pipeline caches and run outputs are skipped.
+    """
+    text = folder.strip().strip('"').strip("'")
+    if not text:
+        raise ValueError("Enter a folder path that contains the sequence files.")
+    root = native_path(text)
+    if not root.is_dir():
+        raise ValueError(f"Folder not found or not readable: {text}")
+    windows = bool(re.match(r"^[A-Za-z]:[\\/]", text))
+    display_root = text.rstrip("\\/")
+    files: list[dict] = []
+    skipped_partial = 0
+    truncated = False
+    for current, dirs, names in os.walk(root):
+        depth = len(Path(current).relative_to(root).parts)
+        dirs[:] = sorted(d for d in dirs if d not in FOLDER_SCAN_SKIP and not d.startswith("."))
+        if not recursive or depth >= FOLDER_SCAN_MAX_DEPTH:
+            dirs[:] = []
+        for name in sorted(names):
+            lower = name.lower()
+            if lower.endswith(".part"):
+                skipped_partial += 1
+                continue
+            if not lower.endswith(UPLOAD_SUFFIXES):
+                continue
+            full = Path(current) / name
+            try:
+                size = full.stat().st_size
+            except OSError:
+                continue
+            if size <= 0:
+                continue
+            relative = full.relative_to(root).parts
+            shown = (display_root + "\\" + "\\".join(relative)) if windows else str(full)
+            files.append({"path": shown, "name": name, "bytes": size})
+            if len(files) >= FOLDER_SCAN_LIMIT:
+                truncated = True
+                break
+        if truncated:
+            break
+    return {
+        "folder": text, "files": files, "total_bytes": sum(item["bytes"] for item in files),
+        "truncated": truncated, "skipped_partial": skipped_partial,
+    }
+
+
+def existing_uploads(project: str, files: list) -> dict:
+    """Report files already fully copied into a project (same name and size)."""
+    upload_dir = ROOT / "project_input" / "studio_uploads" / safe_slug(project or "studio-import")
+    found = {}
+    for item in files if isinstance(files, list) else []:
+        name = Path(str(item.get("name", "")).replace("\\", "/")).name
+        try:
+            size = int(item.get("size", -1))
+        except (TypeError, ValueError):
+            continue
+        candidate = upload_dir / name
+        if name and candidate.is_file() and candidate.stat().st_size == size:
+            found[name] = str(candidate.resolve())
+    return {"existing": found}
 
 
 class StudioHandler(BaseHTTPRequestHandler):
@@ -1700,13 +1891,18 @@ class StudioHandler(BaseHTTPRequestHandler):
         destination = upload_dir / filename
         part = destination.with_suffix(destination.suffix + ".part")
         remaining = length
-        with part.open("wb") as handle:
-            while remaining:
-                block = self.rfile.read(min(8 * 1024 * 1024, remaining))
-                if not block:
-                    raise ConnectionError("Upload ended before the complete file was received.")
-                handle.write(block)
-                remaining -= len(block)
+        try:
+            with part.open("wb") as handle:
+                while remaining:
+                    block = self.rfile.read(min(8 * 1024 * 1024, remaining))
+                    if not block:
+                        raise ConnectionError("Upload ended before the complete file was received.")
+                    handle.write(block)
+                    remaining -= len(block)
+        except BaseException:
+            # Cancelled or interrupted copy: never leave a partial file behind.
+            part.unlink(missing_ok=True)
+            raise
         part.replace(destination)
         self.send_json({
             "name": filename, "bytes": length, "path": str(destination.resolve()),
@@ -1763,6 +1959,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self.send_json({"runs": list_runs()})
             elif path == "/api/trash":
                 self.send_json(trash_state())
+            elif re.fullmatch(r"/api/preflight/[A-Za-z0-9._-]+", path):
+                self.send_json(preflight_state(path.rsplit("/", 1)[-1]))
             elif re.fullmatch(r"/api/downloads/[A-Za-z0-9._-]+", path):
                 download_id = path.rsplit("/", 1)[-1]
                 self.send_json(read_download_state(download_id))
@@ -1802,7 +2000,15 @@ class StudioHandler(BaseHTTPRequestHandler):
                 files = payload.get("sequence_files") or []
                 if not isinstance(files, list) or not files:
                     raise ValueError("Detect or select sequence files before importing metadata.")
-                self.send_json(import_metadata(table, files, str(payload.get("analysis_mode", ""))))
+                self.send_json(import_metadata(
+                    table, files, str(payload.get("analysis_mode", "")), str(payload.get("group_column", "") or "")
+                ))
+            elif parsed.path == "/api/preflight":
+                self.send_json(launch_preflight(payload), 201)
+            elif parsed.path == "/api/scan-folder":
+                self.send_json(scan_sequence_folder(str(payload.get("folder", "")), bool(payload.get("recursive", True))))
+            elif parsed.path == "/api/uploads/existing":
+                self.send_json(existing_uploads(str(payload.get("project", "")), payload.get("files") or []))
             elif parsed.path == "/api/detect-primers":
                 self.send_json(detect_primers(payload))
             elif parsed.path == "/api/downloads":

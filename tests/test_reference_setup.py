@@ -51,6 +51,34 @@ class ReferenceSetupTests(unittest.TestCase):
             self.assertTrue((destination.parent / "SILVA_ATTRIBUTION.txt").is_file())
             self.assertEqual(list(destination.parent.glob("*.part")), [])
 
+    def test_silva_falls_back_to_github_mirror_and_rejects_bad_copies(self):
+        payload = b"synthetic-qza-for-test"
+        digest = hashlib.sha256(payload).hexdigest()
+
+        def provider_down(request, *args, **kwargs):
+            if request.full_url == setup_references.SILVA_URL:
+                raise setup_references.urllib.error.URLError("provider unreachable")
+            return _Response(payload)
+
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory) / "silva_classifier.qza"
+            with patch.object(setup_references, "SILVA_SHA256", digest), patch.object(
+                setup_references.urllib.request, "urlopen", side_effect=provider_down
+            ):
+                result = setup_references.install_silva(destination)
+            self.assertEqual(result["source"], setup_references.SILVA_MIRROR_URL)
+            self.assertEqual(destination.read_bytes(), payload)
+            self.assertIn("github.com/metagenomicsgod/AntraDrishti/releases", setup_references.SILVA_MIRROR_URL)
+
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory) / "silva_classifier.qza"
+            with patch.object(setup_references, "SILVA_SHA256", digest), patch.object(
+                setup_references.urllib.request, "urlopen", side_effect=lambda *a, **k: _Response(b"tampered")
+            ), self.assertRaisesRegex(RuntimeError, "any source"):
+                setup_references.install_silva(destination)
+            self.assertFalse(destination.exists())
+            self.assertEqual(list(destination.parent.glob("*.part")), [])
+
     def test_existing_verified_silva_is_reused(self):
         payload = b"already-installed"
         digest = hashlib.sha256(payload).hexdigest()

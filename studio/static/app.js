@@ -26,12 +26,20 @@ function selectedFilesChanged() {
   $('#upload-selected').disabled = files.length === 0;
 }
 
+// The copy currently in progress, so "Cancel copy" can stop it.
+const uploadState = { xhr: null, cancelled: false };
+
+class UploadCancelled extends Error {}
+
 function uploadOne(file, project, onProgress, kind = 'sequence') {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
+    uploadState.xhr = xhr;
     xhr.open('PUT', `/api/uploads?name=${encodeURIComponent(file.name)}&project=${encodeURIComponent(project)}&kind=${encodeURIComponent(kind)}`);
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
     xhr.upload.onprogress = event => { if (event.lengthComputable) onProgress(event.loaded); };
+    xhr.onloadend = () => { if (uploadState.xhr === xhr) uploadState.xhr = null; };
+    xhr.onabort = () => reject(new UploadCancelled(`Copy of ${file.name} cancelled`));
     xhr.onerror = () => reject(new Error(`Network error while copying ${file.name}`));
     xhr.onload = () => {
       let result = {};
@@ -60,6 +68,74 @@ async function uploadMockTable() {
   }
 }
 
+const GROUP_COLORS = ['#0d5b48', '#c0622b', '#3b5ba5', '#8a4fa3', '#b8902a', '#2f8f9d', '#a83c5a', '#5c6b2e'];
+
+function groupOrder() {
+  const order = [];
+  Object.values(state.importedMetadata || {}).forEach(row => {
+    const group = String(row.group || '').trim();
+    if (group && !order.includes(group)) order.push(group);
+  });
+  return order;
+}
+
+function groupColor(group) {
+  const index = groupOrder().indexOf(group);
+  return index < 0 ? '#8a8f8d' : GROUP_COLORS[index % GROUP_COLORS.length];
+}
+
+function renderGroupColumnBox(info) {
+  const box = $('#group-column-box');
+  if (!box) return;
+  if (!info || !info.path) { box.hidden = true; return; }
+  const options = (info.candidates || []).map(item => {
+    const groups = Object.entries(item.groups || {}).map(([name, count]) => `${name} ${count}`).join(' · ');
+    return `<option value="${escapeHtml(item.column)}" ${item.column === info.group_column ? 'selected' : ''}>${escapeHtml(item.column)} — ${escapeHtml(groups)}</option>`;
+  });
+  if (info.group_column && !(info.candidates || []).some(item => item.column === info.group_column)) {
+    options.unshift(`<option value="${escapeHtml(info.group_column)}" selected>${escapeHtml(info.group_column)}</option>`);
+  }
+  options.unshift(`<option value="__none__" ${info.group_column ? '' : 'selected'}>No study group</option>`);
+  $('#group-column-select').innerHTML = options.join('');
+  const sizes = Object.entries(info.group_sizes || {});
+  $('#group-sizes').innerHTML = sizes.length
+    ? sizes.map(([name, count]) => `<span class="group-pill" style="--group-color:${groupColor(name)}">${escapeHtml(name)} <b>${count}</b></span>`).join('')
+    : '<span class="recovery-action-note">No group labels found. Choose the column that holds your study groups.</span>';
+  box.hidden = false;
+}
+
+async function runMetadataImport(path, groupColumn) {
+  const result = await api('/api/metadata/import', {
+    method: 'POST',
+    body: JSON.stringify({ path, sequence_files: sequenceFiles(), analysis_mode: currentMode(), group_column: groupColumn || '' })
+  });
+  state.sequenceOverrides = {};
+  result.sequence_files.forEach(item => { state.sequenceOverrides[item.path] = item; });
+  state.importedMetadata = {};
+  result.metadata.forEach(row => { state.importedMetadata[row.sample_id] = row; });
+  state.metadataImport = {
+    path, group_column: result.group_column || '', group_source: result.group_source || '',
+    group_sizes: result.group_sizes || {}, candidates: result.group_candidates || [],
+  };
+  $('[name="metadata_enabled"]').checked = true;
+  updateMetadataOptions();
+  const validation = await api('/api/validate', { method:'POST', body:JSON.stringify(formPayload()) });
+  state.detected = validation.samples;
+  renderMetadata(validation.samples);
+  renderValidation(validation);
+  renderGroupColumnBox(state.metadataImport);
+  const warnings = result.warnings.length ? `<ul>${result.warnings.map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul>` : '';
+  const summary = $('#metadata-import-summary');
+  summary.className = 'detected';
+  const counts = result.field_counts || {};
+  const completeness = `<br>Imported values: group ${counts.group || 0}/${result.matched_samples}, subject ${counts.subject_id || 0}/${result.matched_samples}, timepoint ${counts.timepoint || 0}/${result.matched_samples}, notes ${counts.notes || 0}/${result.matched_samples}.`;
+  const pairing = result.ion_pairing || {};
+  const pairStatus = currentMode() === 'combined_16s_target_panel' ? `<br>Complete Target Species + 16S pairs: <b>${pairing.complete_samples || 0}/${result.matched_samples}</b>.` : '';
+  const groupLine = result.group_column ? `<br>Study groups from column <b>${escapeHtml(result.group_column)}</b>${result.group_source === 'detected' ? ' (detected automatically)' : ''}.` : '';
+  summary.innerHTML = `<b>${result.matched_samples}</b> biological samples and <b>${result.matched_files}/${result.total_files}</b> sequence files matched.${pairStatus}${groupLine}<br>Recognized: ${escapeHtml(result.columns.join(', '))}${completeness}${warnings}`;
+  return result;
+}
+
 async function importMetadataFile(file) {
   if (!file) return;
   const project = String($('[name="project_name"]').value || 'studio-import').trim();
@@ -67,32 +143,23 @@ async function importMetadataFile(file) {
   status.textContent = `Reading ${file.name}...`;
   try {
     const upload = await uploadOne(file, project, () => {}, 'table');
-    const result = await api('/api/metadata/import', {
-      method: 'POST',
-      body: JSON.stringify({ path: upload.path, sequence_files: sequenceFiles(), analysis_mode: currentMode() })
-    });
-    state.sequenceOverrides = {};
-    result.sequence_files.forEach(item => { state.sequenceOverrides[item.path] = item; });
-    state.importedMetadata = {};
-    result.metadata.forEach(row => { state.importedMetadata[row.sample_id] = row; });
-    $('[name="metadata_enabled"]').checked = true;
-    updateMetadataOptions();
-    const validation = await api('/api/validate', { method:'POST', body:JSON.stringify(formPayload()) });
-    state.detected = validation.samples;
-    renderMetadata(validation.samples);
-    renderValidation(validation);
-    const warnings = result.warnings.length ? `<ul>${result.warnings.map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul>` : '';
-    const summary = $('#metadata-import-summary');
-    summary.className = 'detected';
-    const counts = result.field_counts || {};
-    const completeness = `<br>Imported values: group ${counts.group || 0}/${result.matched_samples}, subject ${counts.subject_id || 0}/${result.matched_samples}, timepoint ${counts.timepoint || 0}/${result.matched_samples}, notes ${counts.notes || 0}/${result.matched_samples}.`;
-    const pairing = result.ion_pairing || {};
-    const pairStatus = currentMode() === 'combined_16s_target_panel' ? `<br>Complete Target Species + 16S pairs: <b>${pairing.complete_samples || 0}/${result.matched_samples}</b>.` : '';
-    summary.innerHTML = `<b>${result.matched_samples}</b> biological samples and <b>${result.matched_files}/${result.total_files}</b> sequence files matched.${pairStatus}<br>Recognized: ${escapeHtml(result.columns.join(', '))}${completeness}${warnings}`;
+    await runMetadataImport(upload.path, '');
     status.textContent = `${file.name} imported`;
-    toast('Metadata matched to sequence files. Review inferred fields before starting.');
+    toast('Metadata matched to sequence files. Review the study groups before starting.');
   } catch (error) {
     status.textContent = error.message;
+    toast(error.message, true);
+  }
+}
+
+async function changeGroupColumn() {
+  const info = state.metadataImport;
+  if (!info || !info.path) return;
+  const column = $('#group-column-select').value;
+  try {
+    await runMetadataImport(info.path, column);
+    toast(column && column !== '__none__' ? `Study groups now come from "${column}".` : 'Study groups cleared.');
+  } catch (error) {
     toast(error.message, true);
   }
 }
@@ -104,21 +171,77 @@ async function importPastedMetadata() {
   await importMetadataFile(file);
 }
 
+function addSequencePaths(paths) {
+  const textarea = $('[name="sequence_paths"]');
+  const existing = textarea.value.split(/\r?\n/).map(value => value.trim()).filter(Boolean);
+  const before = new Set(existing.map(line => line.split('|', 1)[0].trim().toLowerCase()));
+  const added = paths.filter(path => !before.has(path.toLowerCase()));
+  textarea.value = [...existing, ...added].join('\n');
+  return added.length;
+}
+
+async function scanSequenceFolder() {
+  const folder = $('#sequence-folder').value.trim();
+  const summary = $('#folder-scan-summary');
+  const button = $('#scan-folder');
+  if (!folder) { toast('Paste a folder path first.', true); return; }
+  button.disabled = true;
+  summary.hidden = false;
+  summary.className = 'detected';
+  summary.textContent = 'Listing sequence files…';
+  try {
+    const result = await api('/api/scan-folder', { method:'POST', body:JSON.stringify({ folder, recursive:true }) });
+    if (!result.files.length) {
+      summary.className = 'detected empty';
+      summary.textContent = `No FASTQ, FASTA or BAM files were found in ${folder}.`;
+      return;
+    }
+    const added = addSequencePaths(result.files.map(item => item.path));
+    const already = result.files.length - added;
+    const notes = [];
+    if (already) notes.push(`${already} already listed`);
+    if (result.skipped_partial) notes.push(`${result.skipped_partial} unfinished .part file${result.skipped_partial === 1 ? '' : 's'} ignored`);
+    if (result.truncated) notes.push('listing stopped at 5,000 files; choose a narrower folder');
+    summary.innerHTML = `<b>${result.files.length}</b> sequence files (${formatBytes(result.total_bytes)}) found and used in place — nothing copied. <b>${added}</b> added${notes.length ? ' · ' + escapeHtml(notes.join(' · ')) : ''}.`;
+    $('#sequence-folder').value = '';
+    toast(`${added} sequence file${added === 1 ? '' : 's'} added from the folder.`);
+    if (added) await detectSamples();
+  } catch (error) {
+    summary.className = 'detected empty';
+    summary.textContent = error.message;
+    toast(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
 async function uploadSelectedFiles() {
   const input = $('#sequence-file-picker');
-  const files = [...input.files];
+  let files = [...input.files];
   if (!files.length) return;
   const project = String($('[name="project_name"]').value || 'studio-import').trim();
-  const total = files.reduce((sum, file) => sum + file.size, 0);
   const progress = $('#upload-progress');
   const bar = $('span', progress);
   const label = $('p', progress);
   progress.hidden = false;
   $('#upload-selected').disabled = true;
-  let completed = 0;
+  uploadState.cancelled = false;
+  $('#cancel-upload').hidden = false;
+  $('#cancel-upload').disabled = false;
   const imported = [];
+  // Skip files already copied (same name and size), so an interrupted copy continues instead of restarting.
+  try {
+    const check = await api('/api/uploads/existing', { method:'POST', body:JSON.stringify({ project, files:files.map(file => ({ name:file.name, size:file.size })) }) });
+    const existing = check.existing || {};
+    files = files.filter(file => { if (existing[file.name]) { imported.push(existing[file.name]); return false; } return true; });
+  } catch { /* older server: copy everything */ }
+  const skipped = imported.length;
+  const total = files.reduce((sum, file) => sum + file.size, 0);
+  let completed = 0;
+  let copied = 0;
   try {
     for (const file of files) {
+      if (uploadState.cancelled) throw new UploadCancelled('Copy cancelled');
       label.textContent = `Copying ${file.name}…`;
       const result = await uploadOne(file, project, loaded => {
         const percent = total ? (completed + loaded) * 100 / total : 0;
@@ -126,6 +249,7 @@ async function uploadSelectedFiles() {
         label.textContent = `Copying ${file.name} · ${percent.toFixed(1)}%`;
       });
       completed += file.size;
+      copied += 1;
       imported.push(result.path);
       bar.style.width = `${total ? completed * 100 / total : 100}%`;
     }
@@ -138,16 +262,33 @@ async function uploadSelectedFiles() {
       return !importedNames.has(name);
     });
     textarea.value = [...new Set([...retained, ...imported])].join('\n');
-    label.textContent = `${files.length} file${files.length === 1 ? '' : 's'} copied into the AntraDrishti workspace.`;
+    label.textContent = `${files.length} file${files.length === 1 ? '' : 's'} copied into the AntraDrishti workspace${skipped ? `; ${skipped} already present and reused` : ''}.`;
     input.value = '';
     selectedFilesChanged();
     toast('Sequence files copied successfully.');
     await detectSamples();
   } catch (error) {
-    label.textContent = error.message;
-    toast(error.message, true);
+    if (error instanceof UploadCancelled) {
+      const kept = copied + skipped;
+      label.textContent = `Copy cancelled. ${kept} complete file${kept === 1 ? ' is' : 's are'} kept in the workspace and the partly copied file was removed. `
+        + 'Press "Copy selected files" again to continue from where it stopped, or use a local folder in place instead.';
+      toast('Copy cancelled.');
+    } else {
+      label.textContent = error.message;
+      toast(error.message, true);
+    }
     $('#upload-selected').disabled = false;
+  } finally {
+    uploadState.xhr = null;
+    $('#cancel-upload').hidden = true;
   }
+}
+
+function cancelUpload() {
+  uploadState.cancelled = true;
+  $('#cancel-upload').disabled = true;
+  $('#upload-progress p').textContent = 'Cancelling copy…';
+  if (uploadState.xhr) uploadState.xhr.abort();
 }
 
 async function startAccessionDownload() {
@@ -221,6 +362,7 @@ function showView(name) {
   $$('.view').forEach(el => el.classList.toggle('active', el.id === `view-${name}`));
   $$('.nav-link').forEach(el => el.classList.toggle('active', el.dataset.view === name));
   if (name === 'runs') refreshRuns();
+  try { localStorage.setItem('antradrishti.currentView.v1', name); } catch { /* ignore */ }
   scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -380,12 +522,14 @@ function currentMode() {
 }
 
 function sequenceFiles() {
-  return $('[name="sequence_paths"]').value.split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
+  const byPath = new Map();
+  $('[name="sequence_paths"]').value.split(/\r?\n/).map(line => line.trim()).filter(Boolean).forEach(line => {
     const [path, marker] = line.split('|').map(v => v.trim());
     const automaticMarker = currentMode() === 'generic_16s' ? '16s' : '';
     const detected = { path, marker_type: marker || automaticMarker };
-    return { ...detected, ...(state.sequenceOverrides[path] || {}) };
+    byPath.set(path.replaceAll('\\', '/').toLowerCase(), { ...detected, ...(state.sequenceOverrides[path] || {}) });
   });
+  return [...byPath.values()];
 }
 
 function metadataRows() {
@@ -434,7 +578,25 @@ function formPayload() {
 function renderMetadata(samples) {
   const body = $('#metadata-table tbody');
   if (!samples.length) { body.innerHTML = '<tr><td colspan="7" class="empty-cell">No samples detected.</td></tr>'; return; }
-  body.innerHTML = samples.map(sample => {
+  // Same-group samples sit together, groups in the order of the metadata sheet.
+  const order = groupOrder();
+  const groupOf = sample => String((state.importedMetadata[sample] || {}).group || '').trim();
+  const rank = sample => { const index = order.indexOf(groupOf(sample)); return index < 0 ? order.length : index; };
+  const sorted = order.length ? [...samples].sort((a, b) => rank(a) - rank(b)) : samples;
+  let previousGroup = null;
+  body.innerHTML = sorted.map(sample => {
+    let heading = '';
+    if (order.length && groupOf(sample) !== previousGroup) {
+      previousGroup = groupOf(sample);
+      const members = sorted.filter(item => groupOf(item) === previousGroup).length;
+      heading = `<tr class="group-heading"><td colspan="7"><span class="group-pill" style="--group-color:${groupColor(previousGroup)}">${escapeHtml(previousGroup || 'No group')} <b>${members}</b></span></td></tr>`;
+    }
+    return heading + metadataRowHtml(sample);
+  }).join('');
+}
+
+function metadataRowHtml(sample) {
+  {
     const imported = state.importedMetadata[sample] || {};
     const control = imported.control_type || 'sample';
     const libraries = Object.values(state.sequenceOverrides).filter(item => String(item.sample_id || '') === String(sample));
@@ -452,7 +614,7 @@ function renderMetadata(samples) {
     <td><select data-field="control_type"><option value="sample" ${control === 'sample' ? 'selected' : ''}>Sample</option><option value="negative_control" ${control === 'negative_control' ? 'selected' : ''}>Negative control</option><option value="positive_control" ${control === 'positive_control' ? 'selected' : ''}>Positive control</option><option value="technical_replicate" ${control === 'technical_replicate' ? 'selected' : ''}>Technical replicate</option></select></td>
     <td><input data-field="notes" placeholder="Optional" value="${escapeHtml(imported.notes || '')}"></td>
   </tr>`;
-  }).join('');
+  }
 }
 
 function renderValidation(result) {
@@ -463,6 +625,8 @@ function renderValidation(result) {
   const warnings = result.warnings.length ? `<details><summary>Optional analysis notes (${result.warnings.length})</summary><ul>${result.warnings.map(x => `<li>${escapeHtml(x)}</li>`).join('')}</ul></details>` : '';
   const ready = result.valid ? '<p><b>Ready:</b> AntraDrishti has everything required to start this analysis.</p>' : '';
   box.innerHTML = `${issues}${ready}<p><b>${result.samples.length}</b> biological samples and <b>${result.libraries.length}</b> assay libraries detected.</p>${warnings}`;
+  // Validation follows every import, folder scan and copy, so save the form here too.
+  scheduleDraftSave();
 }
 
 async function detectSamples() {
@@ -524,6 +688,89 @@ async function validateAnalysis() {
   catch (error) { toast(error.message, true); }
 }
 
+function preflightKey(payload) {
+  const files = (payload.sequence_files || []).map(item => typeof item === 'string' ? item : [item.path, item.marker_type || '', item.sample_id || ''].join('|')).sort();
+  return JSON.stringify([payload.analysis_mode, payload.silva_classifier || '', files]);
+}
+
+function preflightPercent(value) {
+  if (value === undefined || value === null) return '<span class="helper">not checked</span>';
+  const pct = Math.round(value * 100);
+  return `<span class="pf-bar"><i style="width:${pct}%"></i></span>${pct}%`;
+}
+
+function renderPreflight(result) {
+  const box = $('#preflight-result');
+  box.hidden = false;
+  const counts = result.counts || {};
+  const level = result.status === 'FAIL' ? 'fail' : result.status === 'WARN' ? 'warn' : '';
+  const headline = result.status === 'FAIL'
+    ? 'Some libraries do not look like the data this analysis expects.'
+    : result.status === 'WARN' ? 'The data look usable, with points to review.' : 'All libraries look as expected.';
+  const libraryIssues = result.libraries.filter(item => item.status !== 'PASS');
+  // Pair problems explain most library problems, so they come first; the list is capped and the table has everything.
+  const findings = [
+    ...(result.pair_findings || []).map(item => `<li><b>${item.status}</b> ${escapeHtml(item.message)}</li>`),
+    ...libraryIssues.map(item => `<li><b>${item.status}</b> ${escapeHtml(item.library_id)}: ${escapeHtml(item.notes.join('; ') || item.error || '')}</li>`),
+  ];
+  const pairItems = findings.slice(0, 8);
+  const libraryItems = [];
+  const more = findings.length > 8 ? `<li>…and ${findings.length - 8} more findings in the table below.</li>` : '';
+  const note = result.note ? `<p class="helper">${escapeHtml(result.note)}</p>` : '';
+  const rows = [...result.libraries].sort((a, b) => ['FAIL', 'WARN', 'PASS'].indexOf(a.status) - ['FAIL', 'WARN', 'PASS'].indexOf(b.status)).map(item => `
+    <tr><td><span class="pf-badge pf-${item.status}">${item.status}</span></td><td title="${escapeHtml(item.path || '')}">${escapeHtml(item.library_id)}</td>
+    <td>${escapeHtml(item.sample_id)}</td><td>${item.role === '16s' ? '16S' : item.role === 'target' ? 'Target' : '—'}</td>
+    <td>${preflightPercent(item.bacterial_fraction)}</td><td class="num">${item.median_length ? Math.round(item.median_length) : '—'}</td>
+    <td class="num">${item.total_reads === null || item.total_reads === undefined ? '≥ ' + (item.sampled_reads || 0) : item.total_reads}</td>
+    <td>${escapeHtml(item.notes.join('; ') || item.error || '')}</td></tr>`).join('');
+  box.innerHTML = `
+    <div class="preflight-summary ${level}"><b>${escapeHtml(result.status)}</b> · ${headline}
+      <span class="helper">${counts.PASS || 0} pass · ${counts.WARN || 0} review · ${counts.FAIL || 0} fail · ${result.libraries.length} libraries · ${result.seconds || 0}s</span>
+      ${pairItems.length || libraryItems.length ? `<ul>${pairItems.join('')}${libraryItems.join('')}${more}</ul>` : ''}${note}</div>
+    <details ${result.status !== 'PASS' ? 'open' : ''}><summary>All libraries</summary>
+    <div class="preflight-table-wrap"><table class="preflight-table"><thead><tr><th>Status</th><th>Library</th><th>Sample</th><th>Pool</th><th>Bacterial 16S</th><th>Median length (bp)</th><th>Reads</th><th>Notes</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <p class="helper">Bacterial 16S is the share of 300 sampled reads that SILVA classifies as bacterial or archaeal 16S. 16S libraries should be high. Target libraries are a targeted panel and are usually low; a high value can mean the barcode belongs to the 16S pool. "≥" means the file holds at least that many reads.</p></details>`;
+}
+
+async function runPreflight() {
+  const payload = formPayload();
+  const button = $('#run-preflight');
+  const progress = $('#preflight-progress');
+  const bar = $('span', progress);
+  const label = $('p', progress);
+  button.disabled = true;
+  progress.hidden = false;
+  bar.style.width = '2%';
+  label.textContent = 'Starting the data check…';
+  try {
+    const job = await api('/api/preflight', { method:'POST', body:JSON.stringify(payload) });
+    let result;
+    for (;;) {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      result = await api(`/api/preflight/${encodeURIComponent(job.id)}`);
+      if (result.state === 'complete') break;
+      if (result.state === 'failed') throw new Error(result.error || 'The data check stopped.');
+      const sampled = result.total ? result.done / result.total : 0;
+      bar.style.width = `${result.state === 'classifying' ? 75 : Math.max(2, sampled * 70)}%`;
+      label.textContent = result.state === 'classifying'
+        ? `Classifying read samples with SILVA (${result.total} libraries)…`
+        : `Sampling reads: ${result.done} of ${result.total} libraries…`;
+    }
+    bar.style.width = '100%';
+    progress.hidden = true;
+    result.id = job.id;
+    state.preflight = { key: preflightKey(payload), result };
+    renderPreflight(result);
+    return result;
+  } catch (error) {
+    label.textContent = error.message;
+    toast(error.message, true);
+    return null;
+  } finally {
+    button.disabled = false;
+  }
+}
+
 async function startAnalysis(event) {
   event.preventDefault();
   const payload = formPayload();
@@ -537,8 +784,25 @@ async function startAnalysis(event) {
       $('#validation-box').scrollIntoView({ behavior:'smooth', block:'center' });
       return;
     }
+    let check = state.preflight && state.preflight.key === preflightKey(payload) ? state.preflight.result : null;
+    if (!check) {
+      toast('Checking a read sample from every library before starting…');
+      $('.preflight-panel').scrollIntoView({ behavior:'smooth', block:'center' });
+      check = await runPreflight();
+      if (!check) return;
+    }
+    if (check.status === 'FAIL') {
+      $('.preflight-panel').scrollIntoView({ behavior:'smooth', block:'center' });
+      const proceed = window.confirm(`The pre-run data check failed for ${check.counts.FAIL} item(s). Results for those libraries are unlikely to be interpretable.\n\nStart the analysis anyway?`);
+      if (!proceed) return;
+      payload.preflight_acknowledged = true;
+    }
+    payload.preflight_id = check.id;
     const run = await api('/api/runs', { method:'POST', body:JSON.stringify(payload) });
     toast(`Analysis ${run.name} started.`);
+    // The setup is now stored with the run; start the next analysis from a clean form.
+    clearTimeout(draftTimer);
+    try { localStorage.removeItem(DRAFT_KEY); } catch { /* ignore */ }
     showView('runs');
     setTimeout(() => openRun(run.id), 200);
   } catch (error) { toast(error.message, true); }
@@ -684,6 +948,111 @@ function updateMetadataOptions() {
   $('#metadata-disabled').hidden = enabled;
 }
 
+// ---- Keep the New analysis form across page refreshes --------------------
+// The draft lives in this browser only (localStorage); nothing is sent anywhere.
+const DRAFT_KEY = 'antradrishti.newAnalysisDraft.v1';
+const VIEW_KEY = 'antradrishti.currentView.v1';
+let draftTimer = null;
+let draftRestoring = false;
+
+function collectDraft() {
+  const fields = {};
+  $$('#analysis-form [name]').forEach(el => {
+    if (el.type === 'file') return;
+    if (el.type === 'radio') { if (el.checked) fields[el.name] = { radio: el.value }; return; }
+    fields[el.name] = el.type === 'checkbox' ? { checked: el.checked } : { value: el.value };
+  });
+  // Edits made in the metadata table are kept with the imported values.
+  const importedMetadata = { ...state.importedMetadata };
+  if ($('[name="metadata_enabled"]').checked) {
+    metadataRows().forEach(row => { importedMetadata[row.sample_id] = row; });
+  }
+  return {
+    saved_at: new Date().toISOString(),
+    fields,
+    sequence_folder: $('#sequence-folder') ? $('#sequence-folder').value : '',
+    sequence_overrides: state.sequenceOverrides,
+    imported_metadata: importedMetadata,
+    metadata_import: state.metadataImport || null,
+    metadata_summary: $('#metadata-import-summary') ? $('#metadata-import-summary').innerHTML : '',
+    metadata_summary_class: $('#metadata-import-summary') ? $('#metadata-import-summary').className : '',
+    folder_summary: $('#folder-scan-summary') ? $('#folder-scan-summary').innerHTML : '',
+    folder_summary_hidden: $('#folder-scan-summary') ? $('#folder-scan-summary').hidden : true,
+  };
+}
+
+function saveDraft() {
+  if (draftRestoring) return;
+  try { localStorage.setItem(DRAFT_KEY, JSON.stringify(collectDraft())); } catch { /* storage full or disabled */ }
+}
+
+function scheduleDraftSave() {
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(saveDraft, 400);
+}
+
+function hasDraftContent(draft) {
+  const fields = draft.fields || {};
+  return Boolean((fields.sequence_paths && fields.sequence_paths.value) || Object.keys(draft.imported_metadata || {}).length
+    || (fields.project_name && fields.project_name.value));
+}
+
+async function restoreDraft() {
+  let draft = null;
+  try { draft = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); } catch { draft = null; }
+  if (!draft || !hasDraftContent(draft)) return false;
+  draftRestoring = true;
+  try {
+    Object.entries(draft.fields || {}).forEach(([name, saved]) => {
+      if ('radio' in saved) {
+        const radio = $$(`#analysis-form [name="${CSS.escape(name)}"]`).find(el => el.value === saved.radio);
+        if (radio) radio.checked = true;
+        return;
+      }
+      const el = $(`#analysis-form [name="${CSS.escape(name)}"]`);
+      if (!el || el.type === 'file') return;
+      if ('checked' in saved) el.checked = saved.checked; else el.value = saved.value;
+    });
+    if ($('#sequence-folder')) $('#sequence-folder').value = draft.sequence_folder || '';
+    state.sequenceOverrides = draft.sequence_overrides || {};
+    state.importedMetadata = draft.imported_metadata || {};
+    state.metadataImport = draft.metadata_import || null;
+    renderGroupColumnBox(state.metadataImport);
+    const summary = $('#metadata-import-summary');
+    if (summary && draft.metadata_summary) { summary.innerHTML = draft.metadata_summary; summary.className = draft.metadata_summary_class || 'detected'; }
+    const folder = $('#folder-scan-summary');
+    if (folder && draft.folder_summary) { folder.innerHTML = draft.folder_summary; folder.hidden = Boolean(draft.folder_summary_hidden); }
+    updateModeOptions();
+    updateMetadataOptions();
+    if ($('[name="sequence_paths"]').value.trim()) {
+      // Re-check the restored files and redraw the sample table (no primer scan, which reads the files).
+      const result = await api('/api/validate', { method:'POST', body:JSON.stringify(formPayload()) });
+      state.detected = result.samples;
+      renderMetadata(result.samples);
+      const el = $('#detected-samples');
+      el.className = result.libraries.length ? 'detected' : 'detected empty';
+      el.innerHTML = result.libraries.length ? result.libraries.map(row => `${escapeHtml(row.library_id)} · ${escapeHtml(row.layout)} · ${escapeHtml(row.marker_type)}`).join('<br>') : 'No libraries detected.';
+      renderValidation(result);
+    }
+    const when = draft.saved_at ? new Date(draft.saved_at).toLocaleString() : 'earlier';
+    $('#draft-status').textContent = `Restored your unsaved analysis setup from ${when}.`;
+    $('#draft-status').hidden = false;
+    return true;
+  } catch (error) {
+    toast(`Could not fully restore the previous setup: ${error.message}`, true);
+    return false;
+  } finally {
+    draftRestoring = false;
+  }
+}
+
+function clearDraft() {
+  if (!window.confirm('Clear the New analysis form? Selected files, imported metadata and settings will be removed from this page. Files already copied into the workspace are not deleted.')) return;
+  try { localStorage.removeItem(DRAFT_KEY); } catch { /* ignore */ }
+  window.onbeforeunload = null;
+  location.reload();
+}
+
 async function init() {
   $$('[data-view]').forEach(button => button.addEventListener('click', () => showView(button.dataset.view)));
   $$('[data-go]').forEach(button => button.addEventListener('click', () => showView(button.dataset.go)));
@@ -695,7 +1064,12 @@ async function init() {
   $('#mock-file-picker').addEventListener('change', uploadMockTable);
   $('#metadata-file-picker').addEventListener('change', event => importMetadataFile(event.target.files[0]));
   $('#import-pasted-metadata').addEventListener('click', importPastedMetadata);
+  $('#group-column-select').addEventListener('change', changeGroupColumn);
   $('#upload-selected').addEventListener('click', uploadSelectedFiles);
+  $('#cancel-upload').addEventListener('click', cancelUpload);
+  $('#scan-folder').addEventListener('click', scanSequenceFolder);
+  $('#run-preflight').addEventListener('click', runPreflight);
+  $('#sequence-folder').addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); scanSequenceFolder(); } });
   $('#download-accessions').addEventListener('click', startAccessionDownload);
   $('#validate-analysis').addEventListener('click', validateAnalysis);
   $('#analysis-form').addEventListener('submit', startAnalysis);
@@ -725,6 +1099,22 @@ async function init() {
   } catch (error) { $('#engine-status').textContent = 'Backend unavailable'; $('#engine-status').classList.add('error'); }
   updateModeOptions();
   updateMetadataOptions();
+  await restoreDraft();
+  // Save as the user types or changes anything, and once more when the page is left.
+  $('#analysis-form').addEventListener('input', scheduleDraftSave);
+  $('#analysis-form').addEventListener('change', scheduleDraftSave);
+  $('#sequence-folder').addEventListener('input', scheduleDraftSave);
+  $('#clear-draft').addEventListener('click', clearDraft);
+  window.addEventListener('pagehide', saveDraft);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveDraft(); });
+  window.addEventListener('beforeunload', event => {
+    saveDraft();
+    if (uploadState.xhr) { event.preventDefault(); event.returnValue = ''; }  // a copy is running: ask before leaving
+  });
+  try {
+    const view = localStorage.getItem(VIEW_KEY);
+    if (view && $(`[data-view="${CSS.escape(view)}"]`)) showView(view);
+  } catch { /* ignore */ }
   refreshRuns();
   refreshTrash();
 }

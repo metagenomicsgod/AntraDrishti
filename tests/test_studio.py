@@ -86,6 +86,61 @@ class StudioHelpersTest(unittest.TestCase):
         self.assertEqual(len(result["libraries"]), 2)
         self.assertTrue(all("/workspace/uploads/" in row["r1"] for row in result["libraries"]))
 
+    def test_combined_panel_deduplicates_files_after_metadata_assignment(self):
+        payload = {
+            "project_name": "metadata-duplicate-pairing",
+            "analysis_mode": "combined_16s_target_panel",
+            "read_type": "short",
+            "primer_status": "already_trimmed",
+            "silva_classifier": "/data/silva-classifier.qza",
+            "ion_target_results": "/data/target-species-results.tsv",
+            "sequence_files": [
+                {
+                    "path": "/mnt/e/source/run.IonCode_0103.fastq",
+                    "sample_id": "AIIMS_SAMPLE_01", "barcode": "103", "marker_type": "target_species",
+                },
+                {
+                    "path": "/mnt/e/source/run.IonCode_0104.fastq",
+                    "sample_id": "AIIMS_SAMPLE_01", "barcode": "104", "marker_type": "16s",
+                },
+                {
+                    "path": "/workspace/uploads/run.IonCode_0103.fastq",
+                    "sample_id": "AIIMS_SAMPLE_01", "barcode": "103", "marker_type": "target_species",
+                },
+                {
+                    "path": "/workspace/uploads/run.IonCode_0104.fastq",
+                    "sample_id": "AIIMS_SAMPLE_01", "barcode": "104", "marker_type": "16s",
+                },
+            ],
+        }
+        result = validate_payload(payload, check_files=False)
+        self.assertTrue(result["valid"], result["issues"])
+        self.assertEqual(result["samples"], ["AIIMS_SAMPLE_01"])
+        self.assertEqual(len(result["libraries"]), 2)
+        self.assertTrue(all("/workspace/uploads/" in row["r1"] for row in result["libraries"]))
+
+    def test_combined_panel_deduplicates_repeated_explicit_paths(self):
+        target = {
+            "path": "/mnt/e/source/run.IonCode_0103.fastq",
+            "sample_id": "AIIMS_SAMPLE_01", "barcode": "103", "marker_type": "target_species",
+        }
+        marker = {
+            "path": "/mnt/e/source/run.IonCode_0104.fastq",
+            "sample_id": "AIIMS_SAMPLE_01", "barcode": "104", "marker_type": "16s",
+        }
+        payload = {
+            "project_name": "repeated-explicit-paths",
+            "analysis_mode": "combined_16s_target_panel",
+            "read_type": "short",
+            "primer_status": "already_trimmed",
+            "silva_classifier": "/data/silva-classifier.qza",
+            "ion_target_results": "/data/target-species-results.tsv",
+            "sequence_files": [target, marker, dict(target), dict(marker)],
+        }
+        result = validate_payload(payload, check_files=False)
+        self.assertTrue(result["valid"], result["issues"])
+        self.assertEqual(len(result["libraries"]), 2)
+
     def test_combined_panel_pairs_reused_barcodes_within_each_run(self):
         payload = {
             "project_name": "multi-run-pairing",
@@ -577,6 +632,58 @@ class StudioHelpersTest(unittest.TestCase):
                 self.assertGreaterEqual(result["bytes_reclaimed"], 128)
                 self.assertFalse((trash / removed["token"]).exists())
 
+    def test_folder_scan_lists_sequence_files_in_place_without_copying(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "chip01"
+            (root / "sub").mkdir(parents=True)
+            (root / "work").mkdir()
+            (root / "A.IonCode_0101.fastq").write_text("@r\nACGT\n+\nIIII\n")
+            (root / "sub" / "B_R1.fastq.gz").write_bytes(b"x" * 10)
+            (root / "C.fastq.part").write_text("partial")
+            (root / "empty.fastq").write_text("")
+            (root / "notes.txt").write_text("ignore")
+            (root / "work" / "cached.fastq").write_text("@r\nA\n+\nI\n")
+            before = sorted(path.name for path in Path(tmp).rglob("*"))
+            result = studio_server.scan_sequence_folder(str(root))
+            self.assertEqual([item["name"] for item in result["files"]], ["A.IonCode_0101.fastq", "B_R1.fastq.gz"])
+            self.assertEqual(result["skipped_partial"], 1)
+            self.assertFalse(result["truncated"])
+            self.assertEqual(result["files"][0]["path"], str(root / "A.IonCode_0101.fastq"))
+            self.assertEqual(sorted(path.name for path in Path(tmp).rglob("*")), before)
+            with self.assertRaises(ValueError):
+                studio_server.scan_sequence_folder(str(root / "missing"))
+
+    def test_preflight_covers_validated_libraries_and_gates_failed_launch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            files = []
+            for code in (101, 102, 103):  # 103 has no 16S partner and is excluded by validation
+                path = tmp / f"R_2026_11_03_user_Chip-01.IonCode_0{code}.fastq"
+                path.write_text("@r\n" + "ACGT" * 30 + "\n+\n" + "I" * 120 + "\n")
+                files.append(str(path))
+            payload = {"project_name": "pf", "analysis_mode": "combined_16s_target_panel", "read_type": "short",
+                       "platform": "iontorrent", "sequence_files": files}
+            entries = studio_server.preflight_entries(payload)
+            self.assertEqual(sorted(entry["role"] for entry in entries), ["16s", "target"])
+            self.assertEqual(len({entry["sample_id"] for entry in entries}), 1)
+            failed = {"state": "complete", "status": "FAIL", "counts": {"PASS": 0, "WARN": 0, "FAIL": 1}}
+            with patch.object(studio_server, "validate_payload", return_value={"valid": True, "issues": []}), \
+                 patch.object(studio_server, "preflight_state", return_value=failed):
+                with self.assertRaisesRegex(ValueError, "pre-run data check failed"):
+                    studio_server.launch_run({"project_name": "pf", "preflight_id": "x"})
+
+    def test_existing_uploads_matches_name_and_size_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(studio_server, "ROOT", Path(tmp)):
+                upload_dir = Path(tmp) / "project_input" / "studio_uploads" / "chip"
+                upload_dir.mkdir(parents=True)
+                (upload_dir / "done.fastq").write_bytes(b"x" * 8)
+                (upload_dir / "short.fastq").write_bytes(b"x" * 3)
+                result = studio_server.existing_uploads("chip", [
+                    {"name": "done.fastq", "size": 8}, {"name": "short.fastq", "size": 8}, {"name": "new.fastq", "size": 1},
+                ])
+            self.assertEqual(list(result["existing"]), ["done.fastq"])
+
 
 class StudioHttpTest(unittest.TestCase):
     def test_health_and_home_page(self):
@@ -609,10 +716,50 @@ class StudioHttpTest(unittest.TestCase):
             self.assertIn("Empty trash", document)
             self.assertIn("Smart metadata import", document)
             self.assertIn("metadata-file-picker", document)
+            self.assertIn('id="sequence-folder"', document)
+            self.assertIn("nothing is copied", document)
+            self.assertIn('id="run-preflight"', document)
+            self.assertIn("Pre-run data check", document)
             self.assertIn("AntraDrishti Recovery Agent", document)
+            self.assertIn('id="cancel-upload"', document)
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/static/app.js") as response:
+                script = response.read().decode("utf-8")
+            self.assertIn("uploadState.xhr.abort()", script)
+            self.assertIn("Copy cancelled.", script)
+            # The New analysis form survives a page refresh and can be cleared.
+            self.assertIn('id="clear-draft"', document)
+            self.assertIn('id="draft-status"', document)
+            self.assertIn("antradrishti.newAnalysisDraft.v1", script)
+            self.assertIn("await restoreDraft()", script)
+            self.assertIn("localStorage.removeItem(DRAFT_KEY)", script)
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_cancelled_copy_leaves_no_partial_file(self):
+        import socket
+        import time
+        with tempfile.TemporaryDirectory() as tmp, patch.object(studio_server, "ROOT", Path(tmp)):
+            server = ThreadingHTTPServer(("127.0.0.1", 0), StudioHandler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                port = server.server_address[1]
+                # Announce 1 MB, send 1 KB, then close the connection as a browser abort does.
+                with socket.create_connection(("127.0.0.1", port)) as connection:
+                    connection.sendall(
+                        b"PUT /api/uploads?name=reads.fastq.gz&project=chip&kind=sequence HTTP/1.1\r\n"
+                        b"Host: 127.0.0.1\r\nContent-Type: application/octet-stream\r\n"
+                        b"Content-Length: 1048576\r\n\r\n" + b"x" * 1024
+                    )
+                upload_dir = Path(tmp) / "project_input" / "studio_uploads" / "chip"
+                for _ in range(50):
+                    if upload_dir.is_dir() and not list(upload_dir.iterdir()):
+                        break
+                    time.sleep(0.1)
+                self.assertEqual(list(upload_dir.iterdir()), [])
+            finally:
+                server.shutdown()
+                server.server_close()
 
 
 if __name__ == "__main__":

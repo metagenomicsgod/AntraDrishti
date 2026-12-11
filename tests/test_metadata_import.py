@@ -36,6 +36,36 @@ class SmartMetadataImportTest(unittest.TestCase):
         self.assertEqual({row["platform"] for row in libraries}, {"iontorrent"})
         self.assertEqual({row["sample_id"] for row in libraries}, {"2"})
 
+    def test_lab_sheet_with_barcodes_type_and_separate_barcode_blocks_pairs_by_sample_id(self):
+        # Layout from a real 64-library chip: Target barcodes 101-104, 16S barcodes 133-136,
+        # paired by Sample ID (not consecutive barcodes); "Sample Name" repeats per pool.
+        header = "S.No\tSample ID\tGroup\tBarcodes\tWell\tSample Name\tLib\tType\tGender\n"
+        rows = []
+        for number, (sample, group) in enumerate([("SUBJ99", "Latent"), ("SUBJ137", "Latent"),
+                                                  ("SUBJ213", "Healthy"), ("SUBJ29", "0M")], start=1):
+            rows.append(f"{number}\t{sample}\t{group}\t{100 + number}\t{sample}\tS{number} (1:500)\t5.0\tTargeted\tMale\n")
+            rows.append(f"{number + 32}\t{sample}\t{group}\t{132 + number}\t{sample}\tS{number} (1:500)\t5.0\t16S\tMale\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            table = Path(tmp) / "chip.tsv"
+            table.write_text(header + "".join(rows), encoding="utf-8")
+            files = [{"path": f"/data/IonCode_0{barcode}_R_2026_12_08_user_Chip-02.bam"}
+                     for barcode in (101, 102, 103, 104, 133, 134, 135, 136)]
+            _, columns, ignored = parse_table(table)
+            result = import_metadata(table, files, "combined_16s_target_panel")
+        self.assertEqual(set(columns), {"sample_id", "group", "barcode", "marker_type", "sex"})
+        self.assertIn("Sample Name", ignored)
+        self.assertEqual(result["matched_files"], 8)
+        self.assertEqual(result["ion_pairing"], {"complete_samples": 4, "incomplete_samples": []})
+        by_barcode = {item["barcode"]: (item["sample_id"], item["marker_type"]) for item in result["sequence_files"]}
+        self.assertEqual(by_barcode["101"], ("subj99", "target_species") if by_barcode["101"][0].islower() else ("SUBJ99", "target_species"))
+        self.assertEqual(by_barcode["133"][0], by_barcode["101"][0])
+        self.assertEqual(by_barcode["133"][1], "16s")
+        self.assertEqual(by_barcode["136"][0], by_barcode["104"][0])
+        groups = {row["sample_id"].upper(): row["group"] for row in result["metadata"]}
+        self.assertEqual(groups["SUBJ213"], "Healthy")
+        self.assertEqual(groups["SUBJ29"], "0M")
+        self.assertFalse(any("(1:500)" in row.get("notes", "") for row in result["metadata"]))
+
     def test_minimal_xlsx_is_read_without_external_excel_dependency(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "metadata.xlsx"
@@ -84,6 +114,28 @@ class SmartMetadataImportTest(unittest.TestCase):
         self.assertEqual(result["metadata"][0]["subject_id"], "patient-2")
         self.assertIn("target note", result["metadata"][0]["notes"])
         self.assertIn("16s note", result["metadata"][0]["notes"])
+
+    def test_reused_barcodes_are_matched_within_the_metadata_sequencing_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            table = Path(tmp) / "mapping.csv"
+            table.write_text(
+                "Sample,Barcode,Pool,Sequencing Run\n"
+                "AIIMS_20261113_CHIP02_BC0201-0202 (T),201,Target Species,AIIMS_20261113_CHIP02\n"
+                "AIIMS_20261113_CHIP02_BC0201-0202 (S),202,16S,AIIMS_20261113_CHIP02\n",
+                encoding="utf-8",
+            )
+            files = [
+                {"path": "/data/R_2026_11_13_00_03_07_run_Chip-01.IonCode_0201.fastq"},
+                {"path": "/data/R_2026_11_13_00_03_07_run_Chip-01.IonCode_0202.fastq"},
+                {"path": "/data/R_2026_11_13_02_39_25_run_Chip-02.IonCode_0201.fastq"},
+                {"path": "/data/R_2026_11_13_02_39_25_run_Chip-02.IonCode_0202.fastq"},
+            ]
+            result = import_metadata(table, files, "combined_16s_target_panel")
+        self.assertEqual(result["matched_files"], 2)
+        matched = [item for item in result["sequence_files"] if item.get("sample_id")]
+        self.assertEqual(len(matched), 2)
+        self.assertTrue(all("Chip-02" in item["path"] for item in matched))
+        self.assertEqual({item["marker_type"] for item in matched}, {"target_species", "16s"})
 
 
 if __name__ == "__main__":

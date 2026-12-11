@@ -45,6 +45,31 @@ if (-not $python) {
     throw "Python was not found on Windows PATH. Install Python or add python.exe to PATH."
 }
 
+# First run from a fresh GitHub download: fetch the SILVA classifier and the
+# public Target Species reference (checksum verified) so the user needs no
+# separate setup step.  Set ANTRADRISHTI_AUTO_INSTALL_REFERENCES=0 to skip.
+$requiredReferences = @(
+    "references\silva_classifier.qza",
+    "references\ion_target_species\Microbiome_health_panel_reference.fasta",
+    "references\ion_target_species\target_reference_metadata.tsv"
+)
+$missingReferences = @($requiredReferences | Where-Object {
+    $item = Get-Item -LiteralPath (Join-Path $projectRoot $_) -ErrorAction SilentlyContinue
+    -not $item -or $item.Length -eq 0
+})
+if ($missingReferences.Count -gt 0) {
+    if ($env:ANTRADRISHTI_AUTO_INSTALL_REFERENCES -eq "0") {
+        Write-Warning "Reference files are missing and automatic installation is disabled: $($missingReferences -join ', ')"
+    } else {
+        Write-Host "First run: downloading the SILVA classifier (~220 MB) and Target Species reference (~85 MB)."
+        Write-Host "This happens once; files are checksum verified before use."
+        & $python.Source (Join-Path $projectRoot "bin\setup_references.py")
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "References could not be installed automatically. Studio will open, but analyses need network access or manually installed references."
+        }
+    }
+}
+
 Write-Host "Starting the AntraDrishti web server directly on Windows..."
 $server = Start-Process -FilePath $python.Source -ArgumentList @(
     "studio/server.py", "--host", "127.0.0.1", "--port", "$Port"

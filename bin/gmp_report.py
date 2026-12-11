@@ -152,7 +152,8 @@ SUMMARY_PATTERNS = (
     "mock_quality_summary*.json", "ancombc2_summary*.json", "run_provenance*.json", "database_manifest_validation*.json",
     "panel_detection_summary*.json",
     "target_species_mapping_summary*.json", "ion_target_reference_validation*.json",
-    "taxonomy_abundance_summary*.json",
+    "taxonomy_abundance_summary*.json", "orientation_summary*.json",
+    "group_summary*.json",
 )
 
 
@@ -553,6 +554,20 @@ def _ion_target_evidence(report: dict, target_mapping_items: list, target_refere
     libraries = ion.get("heatmap_libraries", [])
     sample_labels = ion.get("heatmap_samples", [])
     heatmap_header = "".join(f"<th>{_esc(sample)}</th>" for sample in sample_labels)
+    heatmap_group_row = ""
+    if ion.get("sample_groups"):
+        spans: list[list] = []
+        for sample in sample_labels:
+            group = ion["sample_groups"].get(sample, "") or "No group"
+            if spans and spans[-1][0] == group:
+                spans[-1][1] += 1
+            else:
+                spans.append([group, 1])
+        colors = ion.get("group_colors") or {}
+        heatmap_group_row = "<tr><th>Study group</th>" + "".join(
+            f'<th colspan="{count}" style="border-bottom:4px solid {html.escape(str(colors.get(group, "#888888")), quote=True)}">{_esc(group)}</th>'
+            for group, count in spans
+        ) + "</tr>"
     heatmap_rows = []
     for row in top:
         normalized = row.get("normalized", {})
@@ -599,16 +614,26 @@ def _ion_target_evidence(report: dict, target_mapping_items: list, target_refere
         <td><div class="reference-stack">{references_html}</div></td></tr>''')
     association_html = "".join(association_rows) or '<tr><td colspan="7">The panel research-context catalogue was unavailable.</td></tr>'
     samples = list(dict.fromkeys(str(sample) for sample in ion.get("heatmap_samples", []) if str(sample)))
-    sample_options = '<option value="__all__">All samples (cohort summary)</option>' + "".join(
-        f'<option value="{html.escape(sample, quote=True)}">{_esc(sample)}</option>' for sample in samples
-    )
+    sample_groups = ion.get("sample_groups") or {}
+    if sample_groups:
+        grouped_options = []
+        for group in list(ion.get("group_order") or []) + [""]:
+            members = [sample for sample in samples if sample_groups.get(sample, "") == group]
+            if members:
+                options = "".join(f'<option value="{html.escape(sample, quote=True)}">{_esc(sample)}</option>' for sample in members)
+                grouped_options.append(f'<optgroup label="{html.escape(group or "No group", quote=True)}">{options}</optgroup>')
+        sample_options = '<option value="__all__">All samples (cohort summary)</option>' + "".join(grouped_options)
+    else:
+        sample_options = '<option value="__all__">All samples (cohort summary)</option>' + "".join(
+            f'<option value="{html.escape(sample, quote=True)}">{_esc(sample)}</option>' for sample in samples
+        )
 
     return f'''{missing_notice}
     <div class="metrics">{_metric('Target libraries', ion.get('target_libraries'))}{_metric('Panel-mapped reads', f"{int(panel_reads):,}")}{_metric('Species with read support', ion.get('species_with_read_support'), f"of {ion.get('catalogue_species', 0)} report rows")}{_metric('Competitive specificity', f"{specificity:.2%}", f"{int(decoy_reads):,} decoy reads")}</div>
     <div class="evidence-note"><strong>Evidence definition</strong><span>Counts are reads aligned to the competitive reference and aggregated across all scaffolds assigned to a panel species. A non-zero count is read support, not a vendor-calibrated clinical detection call.</span></div>
     <section aria-labelledby="target-ranking"><div class="section-heading"><div><span class="section-kicker">Absolute evidence</span><h2 id="target-ranking">Leading target-species read counts</h2></div><a class="text-link" href="ion/target_species/target_species/target_species_raw_counts.tsv">Download raw matrix →</a></div><article class="panel target-bars">{bars}</article></section>
     <section aria-labelledby="target-heatmap"><div class="section-heading"><div><span class="section-kicker">Within-library composition</span><h2 id="target-heatmap">Target Species abundance heatmap</h2></div><a class="text-link" href="ion/target_species/target_species/target_species_wide.tsv">Download normalized matrix →</a></div>
-    <div class="table-wrap target-heatmap-wrap"><table class="target-heatmap"><thead><tr><th>Species</th>{heatmap_header}</tr></thead><tbody>{''.join(heatmap_rows)}</tbody></table></div><p class="note">The heatmap shows the twelve targets with the greatest total raw-read support. Values are normalized within reportable panel mappings for each T-pool library.</p></section>
+    <div class="table-wrap target-heatmap-wrap"><table class="target-heatmap"><thead>{heatmap_group_row}<tr><th>Species</th>{heatmap_header}</tr></thead><tbody>{''.join(heatmap_rows)}</tbody></table></div><p class="note">The heatmap shows the twelve targets with the greatest total raw-read support. Values are normalized within reportable panel mappings for each T-pool library.</p></section>
     <section aria-labelledby="target-associations"><div class="section-heading"><div><span class="section-kicker">Research interpretation</span><h2 id="target-associations">Target-species roles and reported research associations</h2></div><span class="badge warn">RESEARCH USE ONLY</span></div>
     <div class="alert warning"><strong>Detection does not establish a disease or healthy state.</strong> These entries summarize organism roles and reported research contexts. They do not provide diagnosis, causality, treatment selection or individual risk. Strain, anatomical site, abundance, controls, medications and study design must be considered.</div>
     <div class="context-tools"><label for="target-context-sample">Sample</label><select id="target-context-sample">{sample_options}</select><label for="target-context-filter">Search the panel</label><input id="target-context-filter" type="search" placeholder="Species, role, condition or evidence type"><label class="context-check"><input id="target-context-detected" type="checkbox"> Show detected species only</label></div>
@@ -622,8 +647,9 @@ def _ion_paired_evidence(report: dict) -> str:
     rows = ion.get("samples", [])
     if not rows:
         return '<article class="panel"><p>No paired S-pool/T-pool evidence was available.</p></article>'
+    has_groups = bool(ion.get("sample_groups"))
     table_rows = "".join(
-        f'''<tr><td><strong>{_esc(row.get('sample'))}</strong></td><td>{int(row.get('feature_table_reads_16s', 0)):,}</td>
+        f'''<tr><td><strong>{_esc(row.get('sample'))}</strong>{f'<span class="metric-note">{_esc(row.get("group") or "No group")}</span>' if has_groups else ''}</td><td>{int(row.get('feature_table_reads_16s', 0)):,}</td>
         <td>{int(row.get('target_mapped_reads', 0)):,}</td><td>{_fmt(row.get('target_species_detected'))}</td>
         <td><em>{_esc(row.get('leading_target'))}</em><span class="metric-note">{int(row.get('leading_target_reads', 0)):,} reads</span></td></tr>'''
         for row in rows
@@ -701,7 +727,130 @@ def _output_links(
     return common
 
 
+SIXTEEN_S_MIN_BACTERIAL_FRACTION = 0.5
+
+
+def _sixteen_s_identity(taxonomy_abundance_items: list[dict]) -> dict | None:
+    """Check that 16S feature-table reads are recognised as bacterial 16S."""
+    for item in taxonomy_abundance_items:
+        domains = item["data"].get("domain_composition")
+        if not domains:
+            continue
+        pooled = domains.get("pooled", {})
+        bacterial = float(pooled.get("bacteria", 0.0))
+        low = sorted(
+            sample for sample, values in (domains.get("per_sample") or {}).items()
+            if float(values.get("bacteria", 0.0)) < SIXTEEN_S_MIN_BACTERIAL_FRACTION
+        )
+        failed = bacterial < SIXTEEN_S_MIN_BACTERIAL_FRACTION
+        message = (
+            f"16S identity check failed: only {bacterial:.1%} of 16S feature-table reads were classified as Bacteria "
+            f"({float(pooled.get('unassigned', 0)):.1%} unassigned, {float(pooled.get('eukaryota', 0)):.1%} Eukaryota, "
+            f"{float(pooled.get('organelle', 0)):.1%} mitochondria/chloroplast). Taxonomy, diversity and PICRUSt2 results "
+            "are not biologically interpretable until the 16S library identity and assay chemistry are confirmed."
+        )
+        if low:
+            message += f" Samples below {SIXTEEN_S_MIN_BACTERIAL_FRACTION:.0%} bacterial: {len(low)} of {len(domains.get('per_sample') or {})}."
+        return {"failed": failed, "bacterial": bacterial, "pooled": pooled, "low_samples": low, "message": message}
+    return None
+
+
+def _picrust_unavailable_panel(params: dict, summary: dict | None, identity: dict | None, mode: str) -> str:
+    """Explain why no 16S functional prediction exists, with the actual cause."""
+    requested = bool(params.get("run_picrust2"))
+    scope = "S-pool ASVs" if mode == COMBINED_PANEL_MODE else "16S ASVs"
+    if not requested:
+        badge, css = "NOT ENABLED", "warn"
+        lines = [f"PICRUSt2 was not enabled for this execution. Enable run_picrust2 and resume the run to generate predicted KEGG Ortholog, EC and MetaCyc profiles from {scope}."]
+    elif summary and summary.get("warnings") and "memory limit" in str(summary["warnings"][0]).lower():
+        badge, css = "STOPPED: MEMORY", "fail"
+        lines = [
+            str(summary["warnings"][0]),
+            "Resuming on the same computer with the same memory setting will stop again. This is a computing limit, "
+            "not a property of the samples; it does not mean the samples lack functional potential.",
+        ]
+    elif summary and summary.get("warnings"):
+        badge, css = "NOT AVAILABLE", "fail"
+        reason = str(summary["warnings"][0])
+        lines = [f"PICRUSt2 ran to completion but produced no prediction. Reason reported by PICRUSt2: {reason}"]
+        if "alignment" in reason.lower() or "aligned poorly" in reason.lower():
+            lines.append("Resuming the run will give the same result: PICRUSt2 can only place sequences that resemble bacterial or archaeal 16S rRNA genes in its reference tree.")
+        if identity and identity.get("failed"):
+            lines.append(f"The 16S identity check agrees: only {identity['bacterial']:.1%} of 16S feature-table reads were classified as Bacteria. Confirm which barcodes carry the 16S pool and that the run used the expected 16S chemistry before re-running.")
+    else:
+        badge, css = "INCOMPLETE", "fail"
+        lines = [f"PICRUSt2 was enabled, but no output was recorded. The functional task was probably interrupted; resume the run to generate KEGG Ortholog, EC and MetaCyc profiles from {scope}."]
+    body = "".join(f"<p>{_esc(line)}</p>" for line in lines)
+    title = "16S Gene Pool functional prediction" if mode == COMBINED_PANEL_MODE else "16S functional prediction"
+    return f'''<article class="panel functional-branch pending">
+          <div class="statusline"><h3>{title}</h3><span class="badge {css}">{badge}</span></div>
+          {body}
+          <p class="note"><strong>Evidence:</strong> these are marker-gene predictions, not directly measured genes or metabolites.</p>
+        </article>'''
+
+
+def _study_groups(report: dict) -> dict:
+    """Return the available study-group summary, or an empty dict."""
+    for item in _lookup(report, "group_summary"):
+        data = item["data"]
+        if data.get("status") == "AVAILABLE" and data.get("groups"):
+            return data
+    return {}
+
+
+def _apply_group_order(report: dict, groups: dict) -> None:
+    """Order Target Species and paired-sample views group by group, in place."""
+    ion = report.get("ion_assay") or {}
+    sample_groups = groups.get("sample_groups") or {}
+    if not ion or not sample_groups:
+        return
+    rank = {name: index for index, name in enumerate(groups.get("sample_order") or [])}
+    fallback = len(rank)
+    pairs = sorted(
+        zip(ion.get("heatmap_samples", []), ion.get("heatmap_libraries", [])),
+        key=lambda pair: (rank.get(pair[0], fallback), pair[0]),
+    )
+    ion["heatmap_samples"] = [sample for sample, _ in pairs]
+    ion["heatmap_libraries"] = [library for _, library in pairs]
+    ion["samples"] = sorted(ion.get("samples", []), key=lambda row: (rank.get(row.get("sample"), fallback), str(row.get("sample"))))
+    for row in ion["samples"]:
+        row["group"] = sample_groups.get(row.get("sample"), "")
+    ion["sample_groups"] = sample_groups
+    ion["group_order"] = [group.get("name") for group in groups.get("groups", [])]
+    ion["group_colors"] = {group.get("name"): group.get("color", "#888888") for group in groups.get("groups", [])}
+
+
+def _groups_panel(groups: dict) -> str:
+    if not groups:
+        return ""
+    cards = "".join(
+        f'<div class="command-item"><span><i class="group-dot" style="background:{html.escape(str(group.get("color", "#888")), quote=True)}"></i>{_esc(group.get("name"))}</span><strong>{_fmt(group.get("samples"))} samples</strong></div>'
+        for group in groups.get("groups", [])
+    )
+    sections = groups.get("sections") or {}
+    s16 = sections.get("sixteen_s") or {}
+    target = sections.get("target_species") or {}
+    notes = []
+    if s16.get("excluded_low_depth"):
+        notes.append(f"16S libraries below {int(_number(s16.get('min_reads'))):,} reads are left out of group summaries: "
+                     + ", ".join(_clean_library_sample(str(value)) for value in s16["excluded_low_depth"]) + ".")
+    if target.get("not_assessable"):
+        notes.append(f"Target Species libraries below {int(_number(target.get('min_panel_reads'))):,} panel reads are not counted in detection denominators: "
+                     + ", ".join(_clean_library_sample(str(value)) for value in target["not_assessable"]) + ".")
+    note_html = "".join(f"<li>{_esc(line)}</li>" for line in notes)
+    return f'''<section class="suite-panel" id="view-groups" data-panel="groups" aria-labelledby="groups-title">
+    <div class="view-heading"><span class="section-kicker">Metadata-driven comparison</span><h2 id="groups-title">Study group results</h2><p>16S community, Target Species and functional profiles summarised per study group from the <code>{_esc(groups.get('group_column'))}</code> metadata column. Samples of the same group are shown together throughout.</p></div>
+    <div class="command-strip">{cards}</div>
+    {('<div class="alert warning"><strong>Depth exclusions</strong><ul>' + note_html + '</ul></div>') if note_html else ''}
+    <div class="evidence-note"><strong>Descriptive, not inferential</strong><span>Group means, prevalence and between-group gaps guide review. Formal tests are in the Diversity and Differential abundance views. Predicted (PICRUSt2) and reference-inferred functions are not measured. No result here is a diagnosis or an individual risk estimate.</span></div>
+    <iframe class="group-view" title="Study group results" src="statistics/group_summary/group_summary.html" loading="lazy"></iframe>
+    <p><a class="text-link" href="statistics/group_summary/group_summary.html">Open study group results in a full page &rarr;</a> &middot; <a class="text-link" href="statistics/group_summary/sample_groups.tsv">Sample-to-group table</a></p></section>'''
+
+
 def render_html(report: dict) -> str:
+    study_groups = _study_groups(report)
+    _apply_group_order(report, study_groups)
+    groups_panel = _groups_panel(study_groups)
     validation = (_lookup(report, "validation_summary") or [{"data": {}}])[0]["data"]
     routing = (_lookup(report, "routing_summary") or [{"data": {}}])[0]["data"]
     provenance = (_lookup(report, "run_provenance") or [{"data": {}}])[0]["data"]
@@ -815,9 +964,23 @@ def render_html(report: dict) -> str:
         and item["data"].get("status") not in {"NOT_AVAILABLE", "NOT_RUN", "NOT_ENABLED"}
         for item in functional_items
     )
+    unavailable_picrust = next(
+        (
+            item["data"] for item in functional_items
+            if str(item["data"].get("method", "")).upper() == "PICRUST2"
+            and item["data"].get("status") == "NOT_AVAILABLE"
+        ),
+        None,
+    )
     required_analysis_gaps = []
+    identity = _sixteen_s_identity(taxonomy_abundance_items)
+    if identity and identity["failed"]:
+        required_analysis_gaps.append(identity["message"])
     if mode in {"generic_16s", COMBINED_PANEL_MODE} and params.get("run_picrust2") and not has_picrust_function:
-        required_analysis_gaps.append("PICRUSt2 16S functional prediction was requested but did not complete")
+        if unavailable_picrust and unavailable_picrust.get("warnings"):
+            required_analysis_gaps.append("PICRUSt2 ran but produced no functional prediction: " + str(unavailable_picrust["warnings"][0]))
+        else:
+            required_analysis_gaps.append("PICRUSt2 16S functional prediction was requested but did not complete")
     if mode == COMBINED_PANEL_MODE and params.get("run_target_function") and not has_target_function:
         required_analysis_gaps.append("Target Species reference-functional inference was requested but did not complete")
     validation_status = str(validation.get("status") or "UNKNOWN").upper()
@@ -870,16 +1033,8 @@ def render_html(report: dict) -> str:
           <div class="mini-grid">{table_metrics}</div>
           {filter_metrics}
         </article>""")
-    if mode == COMBINED_PANEL_MODE and not has_picrust_function:
-        picrust_requested = bool(params.get("run_picrust2"))
-        picrust_badge = "INCOMPLETE" if picrust_requested else "NOT ENABLED"
-        picrust_message = ("PICRUSt2 was enabled, but no completed output exists. The functional task was interrupted or failed; resume the run to generate KEGG Ortholog, EC and MetaCyc profiles from S-pool ASVs."
-                           if picrust_requested else "PICRUSt2 was not enabled for this execution. Enable run_picrust2 and resume the run to generate predicted KEGG Ortholog, EC and MetaCyc profiles from S-pool ASVs.")
-        functional_sections.append(f'''<article class="panel functional-branch pending">
-          <div class="statusline"><h3>16S Gene Pool functional prediction</h3><span class="badge fail">{picrust_badge}</span></div>
-          <p>{picrust_message}</p>
-          <p class="note"><strong>Evidence:</strong> these are marker-gene predictions, not directly measured genes or metabolites.</p>
-        </article>''')
+    if mode in {"generic_16s", COMBINED_PANEL_MODE} and not has_picrust_function:
+        functional_sections.append(_picrust_unavailable_panel(params, unavailable_picrust, identity, mode))
     if mode == COMBINED_PANEL_MODE and not has_target_function:
         ion = report.get("ion_assay") or {}
         target_top = ion.get("top_species", [])[:8]
@@ -934,6 +1089,8 @@ def render_html(report: dict) -> str:
     if mode == COMBINED_PANEL_MODE:
         nav_items.append(("targets", "Target Species"))
         nav_items.append(("paired", "Paired evidence"))
+    if study_groups:
+        nav_items.append(("groups", "Study groups"))
     nav_items.append(("diversity", "Diversity"))
     if ancom_result_items:
         nav_items.append(("differential", "Differential abundance"))
@@ -1007,7 +1164,23 @@ def render_html(report: dict) -> str:
         abundance = taxonomy_abundance_items[0]["data"]
         read_count_html = f'''<section aria-labelledby="read-support"><h2 id="read-support">Absolute read support</h2><div class="metrics">{_metric('Feature-table reads', int(_number(abundance.get('total_feature_table_reads'))))}{_metric('Samples', abundance.get('samples'))}{_metric('Ranks reported', len(abundance.get('ranks', [])))}</div><article class="panel"><p>Every taxonomic rank retains absolute feature-table read counts together with relative abundance.</p><p><a class="text-link" href="16s/phylogeny_view/taxonomy_abundance/taxonomy_rank_abundance.tsv">Open count and relative-abundance table &rarr;</a></p></article></section>'''
     taxonomy_body = '<section aria-labelledby="composition"><h2 id="composition">Taxonomic composition</h2><iframe class="taxonomy-view" title="Interactive multi-rank taxonomic composition" src="16s/phylogeny_view/taxonomy_profile.html" loading="lazy"></iframe></section>' + phylogeny_html
-    taxonomy_body += read_count_html + panel_overlay_html
+    orientation_items = _lookup(report, "orientation_summary")
+    orientation_html = ""
+    if orientation_items:
+        orient = orientation_items[0]["data"]
+        orientation_html = (
+            '<section aria-labelledby="asv-orientation"><h2 id="asv-orientation">ASV orientation</h2><div class="metrics">'
+            f"{_metric('ASVs from DADA2', orient.get('input_features', 0))}{_metric('ASVs after merging', orient.get('output_features', 0))}"
+            f"{_metric('Reverse-complemented reads', format(float(orient.get('reverse_complemented_read_fraction', 0)), '.1%'))}"
+            f"{_metric('Duplicate ASVs merged', orient.get('features_merged_away', 0))}</div>"
+            '<article class="panel"><p>Ion reads come from both DNA strands, so the same amplicon can appear as two ASVs. '
+            'Each ASV was classified in both orientations with the SILVA classifier and kept in the orientation that gave the '
+            'better assignment; reverse-complement duplicates were merged by summing their counts. Read totals are unchanged. '
+            f"{_esc(format(float(orient.get('unassigned_in_both_orientations_read_fraction', 0)), '.1%'))} of reads belong to ASVs "
+            'that were unassigned in both orientations and were left as sequenced.</p>'
+            '<p><a class="text-link" href="ion/16s/orientation/oriented/orientation_decisions.tsv">Open per-ASV orientation decisions &rarr;</a></p></article></section>'
+        )
+    taxonomy_body += read_count_html + orientation_html + panel_overlay_html
     function_heading = (
         "Functional potential and assay scope" if mode == COMBINED_PANEL_MODE
         else "Predicted metabolic pathways"
@@ -1055,7 +1228,9 @@ section{{margin:2.25rem 0}}h2{{color:var(--brand2);font:600 1.58rem/1.2 Georgia,
 .alert{{padding:1.05rem 1.15rem;border-left:5px solid}}.alert ul{{margin:.5rem 0 0;padding-left:1.3rem}}.alert.warning{{border-left-color:#e39a23;background:#fffaf0}}.alert.success{{border-left-color:var(--ok);background:#f1fbf6}}
 table{{border-collapse:separate;border-spacing:0;width:100%;background:white}}th,td{{padding:.78rem .9rem;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;overflow-wrap:anywhere}}th{{color:var(--muted);font-weight:700}}thead th{{position:sticky;top:0;z-index:1;background:#e9eef4;color:var(--brand2)}}tbody tr:nth-child(even) td{{background:#fbfcfd}}tbody tr:hover td{{background:#f3f8f7}}
 .table-wrap{{border:1px solid var(--line);border-radius:15px;overflow:auto;background:white;box-shadow:0 6px 20px #151b4207}}.output-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.8rem}}.output-card{{position:relative;padding:1.05rem 1.1rem;text-decoration:none;color:var(--brand2);transition:.16s;overflow:hidden}}.output-card:after{{content:"";position:absolute;inset:auto 0 0;height:3px;background:linear-gradient(90deg,var(--brand),var(--saffron))}}.output-card:hover{{border-color:#9bcfc9;transform:translateY(-2px);box-shadow:0 12px 28px #151b4215}}.output-card span{{display:block;color:var(--muted);font-size:.85rem;margin-top:.25rem}}
-iframe{{display:block;width:100%;border:1px solid var(--line);border-radius:12px;background:white;box-shadow:0 8px 26px #151b420b}}iframe.tree-view{{height:1180px}}iframe.taxonomy-view{{height:1120px}}iframe.function-view{{height:1550px}}iframe.diversity-view,iframe.target-diversity-view{{height:1180px}}iframe.ancombc2-view{{height:1050px}}
+iframe{{display:block;width:100%;border:1px solid var(--line);border-radius:12px;background:white;box-shadow:0 8px 26px #151b420b}}iframe.tree-view{{height:1180px}}iframe.taxonomy-view{{height:1120px}}iframe.function-view{{height:1550px}}.target-heatmap thead th[colspan]{{writing-mode:horizontal-tb;transform:none;height:auto;text-align:center;position:static}}
+iframe.group-view{{width:100%;height:1600px;border:1px solid #dfe6e3;border-radius:8px;background:white}}.group-dot{{display:inline-block;width:.65rem;height:.65rem;border-radius:50%;margin-right:.35rem;vertical-align:0}}
+iframe.diversity-view,iframe.target-diversity-view{{height:1180px}}iframe.ancombc2-view{{height:1050px}}
 details{{background:white;border:1px solid var(--line);border-radius:13px;padding:1rem 1.1rem}}summary{{cursor:pointer;font-weight:700;color:var(--brand2)}}details table{{margin-top:.8rem}}.note{{color:var(--muted);font-size:.9rem}}footer{{max-width:1440px;margin:auto;padding:1.35rem 2rem 2rem;color:#cbd2e8;background:linear-gradient(90deg,var(--nav),#1b3d49);border-top:3px solid var(--saffron)}}footer strong{{color:#fff}}a{{color:#117b74}}
 @media(max-width:900px){{.hero-inner{{grid-template-columns:1fr;padding-right:1.4rem}}.hero-art{{inset:12% -20% -10% 36%;opacity:.28}}.suite-layout{{display:block;border:0}}.suite-nav{{position:sticky;top:47px;z-index:24;min-height:0;max-height:none;display:flex;gap:.35rem;overflow-x:auto;padding:.65rem .8rem;border-right:0;border-bottom:1px solid #ffffff1f;scrollbar-width:none;scroll-snap-type:x proximity}}.suite-nav::-webkit-scrollbar{{display:none}}.suite-nav-title,.suite-nav-meta{{display:none}}.suite-nav-button{{width:auto;min-width:max-content;display:flex;padding:.62rem .72rem;scroll-snap-align:start}}main.suite-main{{padding:1.65rem 1.35rem 3rem}}.command-strip{{grid-template-columns:repeat(2,minmax(0,1fr))}}.branch-grid{{grid-template-columns:1fr}}.target-bar-row{{grid-template-columns:minmax(150px,1fr) minmax(120px,1.5fr) 80px}}}}
 @media(max-width:760px){{header.hero{{min-height:0}}.hero-inner{{display:block;padding:1.8rem 1.05rem 1.55rem}}.report-brand-row{{gap:.62rem}}.report-mark{{width:42px;height:42px}}.wordmark{{font-size:clamp(2.55rem,13vw,4rem)}}header h1{{font-size:1.35rem}}.hero-summary{{grid-template-columns:1fr 1fr;margin-top:1rem}}.hero-summary-item{{padding:.65rem .7rem}}.hero-art{{inset:28% -35% -12% 25%;opacity:.2}}.suite-statusbar-inner{{gap:.7rem;padding:.62rem .9rem}}.suite-statusbar-inner>span:not(.status-spacer),.suite-statusbar .status-spacer{{display:none}}main.suite-main{{padding:1.3rem .9rem 2.5rem}}.view-heading{{padding-left:.9rem}}.view-heading h2{{font-size:2rem}}.command-strip{{gap:.6rem}}.command-item{{min-height:98px;padding:.9rem}}.evidence-note{{grid-template-columns:1fr;gap:.35rem}}th,td{{padding:.62rem}}.panel{{overflow-x:auto;padding:1rem}}.hide-mobile{{display:none}}}}
@@ -1085,6 +1260,7 @@ details{{background:white;border:1px solid var(--line);border-radius:13px;paddin
     <section class="suite-panel" id="view-taxonomy" data-panel="taxonomy" aria-labelledby="taxonomy-title"><div class="view-heading"><span class="section-kicker">Organism identification</span><h2 id="taxonomy-title">Taxonomic profile</h2><p>Explore organism abundance and lineage from domain through species, with assay-appropriate evidence.</p></div>{taxonomy_body}</section>
     {target_panel}
     {paired_panel}
+    {groups_panel}
 <section class="suite-panel" id="view-diversity" data-panel="diversity" aria-labelledby="diversity-title"><div class="view-heading"><span class="section-kicker">Within- and between-sample ecology</span><h2 id="diversity-title">Alpha and beta diversity</h2><p>Richness, evenness and community separation are shown only at the statistical strength supported by the metadata and cohort size.</p></div>{diversity_gate}{diversity_visual}{''.join(stats_sections)}
 <p class="note">Available interactive views include Observed features, Shannon, Simpson and Pielou as box+jitter, raincloud or point plots; Bray-Curtis and Jaccard as PCoA, within-group distance boxplots or clustered sample-distance heatmaps. Tree-aware Faith PD and UniFrac are reported only when a valid phylogenetic core-diversity result exists. Inferential labels require valid groups, adequate replication, dispersion review and multiple-testing control.</p></section>
 {differential_panel}

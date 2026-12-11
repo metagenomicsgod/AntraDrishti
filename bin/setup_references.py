@@ -17,6 +17,7 @@ import shutil
 import sys
 import tarfile
 import tempfile
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -26,6 +27,12 @@ SILVA_PATH = ROOT / "references" / "silva_classifier.qza"
 SILVA_URL = (
     "https://www.arb-silva.de/fileadmin/silva_databases/release_138.2/"
     "QIIME2/2025.7/SSU/full-length/uniform/"
+    "SILVA138.2_SSURef_NR99_uniform_classifier_full-length.qza"
+)
+# Byte-identical CC BY 4.0 copy attached to an AntraDrishti GitHub Release, used
+# only when the SILVA provider is unreachable.  The same SHA-256 is enforced.
+SILVA_MIRROR_URL = (
+    "https://github.com/metagenomicsgod/AntraDrishti/releases/download/references-v1/"
     "SILVA138.2_SSURef_NR99_uniform_classifier_full-length.qza"
 )
 SILVA_SHA256 = "a2bd4920bb8ed9748bfca07286da0a01b80de15e4ffb0b716e19a76f0152ff8e"
@@ -110,26 +117,32 @@ def install_silva(destination: Path = SILVA_PATH, *, force: bool = False) -> dic
             "Remove it or rerun with --force."
         )
 
-    temporary: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            prefix="silva_classifier.", suffix=".part",
-            dir=destination.parent, delete=False,
-        ) as handle:
-            temporary = Path(handle.name)
-        _download(SILVA_URL, temporary, SILVA_SHA256, "SILVA classifier")
-        os.replace(temporary, destination)
-        temporary = None
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
-
-    _write_silva_attribution(destination)
-    return {
-        "status": "INSTALLED", "downloaded": True, "path": str(destination),
-        "release": SILVA_RELEASE, "sha256": SILVA_SHA256,
-        "license": "CC BY 4.0", "source": SILVA_URL,
-    }
+    failures = []
+    for url in (SILVA_URL, SILVA_MIRROR_URL):
+        temporary: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                prefix="silva_classifier.", suffix=".part",
+                dir=destination.parent, delete=False,
+            ) as handle:
+                temporary = Path(handle.name)
+            _download(url, temporary, SILVA_SHA256, "SILVA classifier")
+            os.replace(temporary, destination)
+            temporary = None
+        except (OSError, RuntimeError) as error:
+            failures.append(f"{url}: {error}")
+            print(f"SILVA download from {url} failed ({error}); trying the next source.", file=sys.stderr)
+            continue
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+        _write_silva_attribution(destination)
+        return {
+            "status": "INSTALLED", "downloaded": True, "path": str(destination),
+            "release": SILVA_RELEASE, "sha256": SILVA_SHA256,
+            "license": "CC BY 4.0", "source": url,
+        }
+    raise RuntimeError("SILVA classifier could not be downloaded from any source: " + "; ".join(failures))
 
 
 def install_public_target_reference(*, force: bool = False) -> dict:
