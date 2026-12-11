@@ -47,6 +47,13 @@ tab:
 | Target Species | Libraries with reads / assessable libraries per group, mean within-library abundance, grouped heatmap | `group_target.html` |
 | Functional profile | Group means of PICRUSt2 KO/EC/MetaCyc (predicted) and Target reference potential (detection-weighted, not measured) | `group_function.html` |
 
+Downloads: `group_summary.xlsx` holds every group table (all genera and all
+function features, per-sample matrices, alpha diversity, exclusions and evidence
+wording) with numeric cells. Each figure downloads as SVG, PNG, JPEG, TIFF
+(300 dpi) or PDF, each table as CSV, and each page can be saved as PDF. Every
+heat-coloured table and heatmap shows its colour scale; downloaded figures keep
+the scale and legend inside the image.
+
 `group_summary.html` combines all three. TSV tables (`group_16s_genus.tsv`,
 `group_target_species.tsv`, `group_function_*.tsv`, `sample_groups.tsv`) hold the
 same numbers.

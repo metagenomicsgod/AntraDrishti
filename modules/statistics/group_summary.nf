@@ -11,6 +11,7 @@ process STUDY_GROUP_SUMMARY {
     path 'group_summary/group_summary.json', emit: summary
     path 'group_summary/*.html', emit: html
     path 'group_summary/*.tsv', emit: tables
+    path 'group_summary/group_summary.xlsx', emit: workbook
 
     script:
     def order = params.statistics_group_order ? "--group-order '${params.statistics_group_order}'" : ''

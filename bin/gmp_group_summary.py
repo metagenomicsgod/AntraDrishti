@@ -22,6 +22,8 @@ import random
 import re
 from pathlib import Path
 
+from gmp_export import EXPORT_CSS, EXPORT_SCRIPT, write_xlsx
+
 LIBRARY_SUFFIXES = ("_TARGET_SPECIES", "_16S", "-TARGET_SPECIES", "-16S")
 GROUP_COLORS = ["#0d5b48", "#c0622b", "#3b5ba5", "#8a4fa3", "#b8902a", "#2f8f9d", "#a83c5a", "#5c6b2e"]
 TAXON_COLORS = ["#1b7f6a", "#e07b39", "#4a6fc1", "#a25fbf", "#d1a23a", "#3aa6b5", "#c24d6e",
@@ -261,7 +263,7 @@ def summarise_16s(results: Path, groups: Groups, min_reads: int, seed: int) -> d
     return {
         "status": "AVAILABLE", "min_reads": min_reads, "samples": libraries, "included": included,
         "excluded_low_depth": excluded, "depth": depth, "rarefaction_depth": rarefaction_depth,
-        "phylum": rank_table("phylum", 10), "genus": all_genera[:20],
+        "phylum": rank_table("phylum", 10), "genus": all_genera[:20], "genus_all": all_genera,
         "genus_differences": largest_differences(all_genera, groups.order, 0.1),
         "alpha": alpha, "alpha_groups": alpha_groups,
     }
@@ -337,7 +339,7 @@ def summarise_functions(results: Path, groups: Groups, assessable_16s: list[str]
         rows.sort(key=lambda item: item["overall_mean_percent"], reverse=True)
         sections.append({"table": name, "label": label, "evidence": evidence,
                          "evidence_label": EVIDENCE_LABELS[evidence], "samples": ordered,
-                         "features_total": len(values), "top": rows[:25],
+                         "features_total": len(values), "top": rows[:25], "all": rows,
                          "differences": largest_differences(rows, groups.order, 0.01)})
     return sections
 
@@ -375,6 +377,116 @@ def write_tsvs(output: Path, groups: Groups, summary: dict) -> None:
                 writer.writerow([row["feature"], row["description"], *[f"{row['groups'][g]['mean_percent']:.5f}" for g in groups.order], section["evidence_label"]])
 
 
+FUNCTION_SHEET_NAMES = {
+    "metacyc_pathway_abundance_annotated.tsv": "16S MetaCyc", "ko_abundance_annotated.tsv": "16S KO",
+    "ec_abundance_annotated.tsv": "16S EC", "metacyc_potential.tsv": "Target MetaCyc", "ko_potential.tsv": "Target KO",
+    "ec_potential.tsv": "Target EC", "metabolite_potential.tsv": "Target metabolites",
+}
+
+
+def _r(value: float, digits: int = 6) -> float:
+    return round(float(value), digits)
+
+
+def workbook_sheets(summary: dict, groups: Groups) -> list[dict]:
+    """Every group result as spreadsheet sheets with numeric cells."""
+    order = groups.order
+    s16, target = summary["sixteen_s"], summary["target_species"]
+    s16_ok, target_ok = s16.get("status") == "AVAILABLE", target.get("status") == "AVAILABLE"
+    about = [
+        ["AntraDrishti study-group results", ""],
+        ["Group column", groups.column],
+        ["Groups (samples)", "; ".join(f'{g["name"]} ({g["samples"]})' for g in summary["groups"])],
+        ["Nature of results", "Descriptive group summaries: means, prevalence and between-group gaps. Not inferential tests."],
+        ["Research use only", "Not a diagnosis, an individual risk estimate or a clinical result."],
+    ]
+    if s16_ok:
+        about += [["16S minimum reads", s16["min_reads"]], ["16S rarefaction depth (alpha diversity)", s16["rarefaction_depth"]],
+                  ["16S libraries left out (low depth)", ", ".join(short(s) for s in s16["excluded_low_depth"]) or "none"]]
+    if target_ok:
+        about += [["Target minimum panel reads", target["min_panel_reads"]],
+                  ["Target libraries not assessable", ", ".join(short(s) for s in target["not_assessable"]) or "none"],
+                  ["Target panel labels without a reference sequence", ", ".join(target["labels_without_reference"]) or "none"],
+                  ["Target read support", "Read support is not a clinical detection call; absence in a low-depth library is not evidence of absence."]]
+    if summary["functions"]:
+        about += [["Predicted functions", EVIDENCE_LABELS["predicted"]], ["Target functions", EVIDENCE_LABELS["target"]]]
+    sheets = [{"name": "About", "rows": about, "header_rows": 1}]
+
+    by_sample: dict[str, dict[str, str]] = {}
+    for library in s16.get("samples", []):
+        by_sample.setdefault(clean_library(library), {})["16s"] = library
+    for library in target.get("samples", []):
+        by_sample.setdefault(clean_library(library), {})["target"] = library
+    sample_rows = [["sample_id", "group", "group_order", "16S library", "16S reads", "16S included",
+                    "Target library", "Target panel reads", "Target assessable"]]
+    for sample in summary["sample_order"]:
+        group = summary["sample_groups"][sample]
+        lib16, libt = by_sample.get(sample, {}).get("16s"), by_sample.get(sample, {}).get("target")
+        sample_rows.append([sample, group, order.index(group) + 1 if group in order else None,
+                            lib16, s16.get("depth", {}).get(lib16) if lib16 else None,
+                            (lib16 in s16.get("included", [])) if lib16 else None,
+                            libt, _r(target.get("panel_reads", {}).get(libt, 0), 0) if libt else None,
+                            (libt in target.get("assessable", [])) if libt else None])
+    sheets.append({"name": "Sample groups", "rows": sample_rows})
+
+    def taxon_rows(rows: list[dict], name: str) -> list[list]:
+        out = [[name, "overall mean %", *[f"{g} mean %" for g in order], *[f"{g} samples with taxon" for g in order], *[f"{g} n" for g in order]]]
+        for row in rows:
+            out.append([row["taxon"], _r(row["overall_mean_percent"]), *[_r(row["groups"][g]["mean_percent"]) for g in order],
+                        *[row["groups"][g]["prevalence"] for g in order], *[row["groups"][g]["n"] for g in order]])
+        return out
+
+    def gap_rows(rows: list[dict], name: str, label=lambda row: [row.get("taxon", "")]) -> list[list]:
+        out = [[*name, "higher in", "lower in", "highest/lowest mean (x)", *[f"{g} mean %" for g in order]]]
+        for row in rows:
+            out.append([*label(row), row["higher_in"], row["lower_in"], _r(2 ** row["log2_fold"], 3),
+                        *[_r(row["groups"][g]["mean_percent"]) for g in order]])
+        return out
+
+    if s16_ok:
+        included = s16["included"]
+        alpha_rows = [["group", "samples", "observed ASVs median", "observed Q1", "observed Q3", "Shannon median", "Shannon Q1", "Shannon Q3"]]
+        for g in order:
+            obs, sha = s16["alpha_groups"][g]["observed_features"], s16["alpha_groups"][g]["shannon"]
+            alpha_rows.append([g, obs["n"], _r(obs["median"], 2), _r(obs["q1"], 2), _r(obs["q3"], 2), _r(sha["median"], 4), _r(sha["q1"], 4), _r(sha["q3"], 4)])
+        sheets.append({"name": "16S alpha by group", "rows": alpha_rows})
+        sheets.append({"name": "16S alpha by sample", "rows": [["library", "group", "reads", f"observed ASVs (rarefied to {s16['rarefaction_depth']})", "Shannon"]] + [
+            [s, groups.of(s), s16["depth"][s], s16["alpha"][s]["observed_features"], _r(s16["alpha"][s]["shannon"], 4)]
+            for s in included if s in s16["alpha"]]})
+        sheets.append({"name": "16S phylum by group", "rows": taxon_rows(s16["phylum"], "phylum")})
+        sheets.append({"name": "16S genus by group", "rows": taxon_rows(s16.get("genus_all", s16["genus"]), "genus")})
+        top = s16["genus"]
+        sheets.append({"name": "16S genus by sample", "header_rows": 2, "rows":
+                       [["genus (top 20) / library", *[short(s) for s in included]], ["group", *[groups.of(s) for s in included]]]
+                       + [[row["taxon"], *[_r(row["sample_percent"].get(s, 0.0)) for s in included]] for row in top]})
+        sheets.append({"name": "16S genus differences", "rows": gap_rows(s16.get("genus_differences", []), ["genus"])})
+    if target_ok:
+        species = target["species"]
+        sheets.append({"name": "Target by group", "rows":
+                       [["species", *[f"{g} libraries with reads" for g in order], *[f"{g} assessable libraries" for g in order], *[f"{g} mean %" for g in order]]]
+                       + [[row["species"], *[row["groups"][g]["detected"] for g in order], *[row["groups"][g]["n"] for g in order],
+                           *[_r(row["groups"][g]["mean_percent"]) for g in order]] for row in species]})
+        assessable = target["assessable"]
+        sheets.append({"name": "Target % by sample", "header_rows": 2, "rows":
+                       [["species / library", *[short(s) for s in assessable]], ["group", *[groups.of(s) for s in assessable]]]
+                       + [[row["species"], *[_r(row["sample_percent"][s]) for s in assessable]] for row in species]})
+        libraries = target["samples"]
+        sheets.append({"name": "Target reads by sample", "header_rows": 3, "rows":
+                       [["species / library", *[short(s) for s in libraries]], ["group", *[groups.of(s) for s in libraries]],
+                        ["assessable", *[s in assessable for s in libraries]]]
+                       + [[row["species"], *[_r(row["sample_reads"][s], 0) for s in libraries]] for row in species]})
+    for section in summary["functions"]:
+        short_name = FUNCTION_SHEET_NAMES.get(section["table"], section["label"])
+        describe = lambda row: [row["feature"], row["description"]]
+        sheets.append({"name": f"{short_name} by group", "rows":
+                       [["feature_id", "description", "overall mean %", *[f"{g} mean %" for g in order], *[f"{g} n" for g in order], "evidence"]]
+                       + [[row["feature"], row["description"], _r(row["overall_mean_percent"], 7), *[_r(row["groups"][g]["mean_percent"], 7) for g in order],
+                           *[row["groups"][g]["n"] for g in order], section["evidence_label"]] for row in section.get("all", section["top"])]})
+        if section.get("differences"):
+            sheets.append({"name": f"{short_name} differences", "rows": gap_rows(section["differences"], ["feature_id", "description"], describe)})
+    return sheets
+
+
 def esc(value: object) -> str:
     return html.escape(str(value))
 
@@ -383,10 +495,42 @@ def short(sample: str) -> str:
     return clean_library(sample)
 
 
+def heat_alpha(value: float, maximum: float) -> float:
+    return 0.04 if value <= 0 or maximum <= 0 else min(0.9, 0.12 + (value / maximum) ** 0.5 * 0.75)
+
+
 def heat(value: float, maximum: float, color: str = "13,91,72") -> str:
-    alpha = 0.04 if value <= 0 or maximum <= 0 else min(0.9, 0.12 + (value / maximum) ** 0.5 * 0.75)
+    alpha = heat_alpha(value, maximum)
     text = "#fff" if alpha > 0.55 else "inherit"
     return f'style="background:rgba({color},{alpha:.3f});color:{text}"'
+
+
+SCALE_STEPS = (0.0, 0.02, 0.1, 0.25, 0.5, 0.75, 1.0)
+
+
+def scale_label(value: float) -> str:
+    if value <= 0:
+        return "0%"
+    digits = 0 if value >= 10 else 1 if value >= 1 else 2 if value >= 0.1 else 3
+    return f"{value:.{digits}f}%"
+
+
+def heat_scale(maximum: float, color: str, what: str) -> str:
+    """Colour key for a heat-coloured table: swatches from 0 to the table maximum."""
+    swatches = "".join(
+        f'<span><i style="background:rgba({color},{heat_alpha(step * maximum, maximum):.3f})"></i>{scale_label(step * maximum)}</span>'
+        for step in SCALE_STEPS)
+    return f'<div class="heat-scale"><strong>Colour scale</strong><em>{esc(what)}</em>{swatches}</div>'
+
+
+def svg_scale(x: float, y: float, maximum: float, color: str, title: str) -> str:
+    """The same colour key drawn inside an exported SVG figure."""
+    parts = [f'<text x="{x}" y="{y - 6}" class="label" style="font-weight:bold">{esc(title)}</text>']
+    for index, step in enumerate(SCALE_STEPS):
+        sx = x + index * 52
+        parts.append(f'<rect x="{sx}" y="{y}" width="50" height="12" fill="rgb({color})" fill-opacity="{heat_alpha(step * maximum, maximum):.3f}" stroke="#dfe6e3" stroke-width=".5"/>'
+                     f'<text x="{sx + 25}" y="{y + 25}" class="label" text-anchor="middle">{scale_label(step * maximum)}</text>')
+    return "".join(parts)
 
 
 def group_header(groups: Groups) -> str:
@@ -399,12 +543,29 @@ def stacked_bars(columns: list[tuple[str, str, dict[str, float]]], taxa: list[st
         return ""
     width_each = 34 if len(columns) > 8 else 70
     height, top, left = 220, 22, 34
-    width = left + len(columns) * width_each + 10
-    parts = [f'<svg viewBox="0 0 {width} {height + 90}" role="img" aria-label="{esc(title)}" class="bars" '
-             f'style="max-width:{max(width * 1.5, 320):.0f}px">']
+    bars_width = left + len(columns) * width_each + 10
+    names = list(taxa) + ["Other"]
+    # Keep the legend inside the figure so downloaded images are complete.
+    beside = bars_width < 560
+    if beside:
+        legend_x, legend_y, per_row = bars_width + 24, top, 1
+        width = legend_x + 330
+        total_height = max(height + 90, legend_y + len(names) * 17 + 10)
+    else:
+        legend_x, legend_y, per_row = left, height + 100, max(1, (bars_width - left) // 300)
+        width = bars_width
+        total_height = legend_y + math.ceil(len(names) / per_row) * 17 + 8
+    parts = [f'<svg viewBox="0 0 {width} {total_height}" role="img" aria-label="{esc(title)}" class="bars" data-export-name="{esc(title)}" '
+             f'style="max-width:{max(width * 1.3, 320):.0f}px">']
+    for index, name in enumerate(names):
+        lx = legend_x + (index % per_row) * 300
+        ly = legend_y + (index // per_row) * 17
+        fill = TAXON_COLORS[index] if name != "Other" else TAXON_COLORS[-1]
+        shown = name if len(name) <= 52 else name[:51] + "…"
+        parts.append(f'<rect x="{lx}" y="{ly}" width="11" height="11" fill="{fill}"/><text x="{lx + 16}" y="{ly + 10}" class="label legend-text">{esc(shown)}<title>{esc(name)}</title></text>')
     for tick in (0, 50, 100):
         y = top + height - tick / 100 * height
-        parts.append(f'<line x1="{left}" x2="{width}" y1="{y:.1f}" y2="{y:.1f}" class="grid"/><text x="{left - 4}" y="{y + 4:.1f}" class="tick" text-anchor="end">{tick}%</text>')
+        parts.append(f'<line x1="{left}" x2="{bars_width}" y1="{y:.1f}" y2="{y:.1f}" class="grid"/><text x="{left - 4}" y="{y + 4:.1f}" class="tick" text-anchor="end">{tick}%</text>')
     previous_group = None
     for index, (label, group, values) in enumerate(columns):
         x = left + index * width_each + 3
@@ -423,11 +584,50 @@ def stacked_bars(columns: list[tuple[str, str, dict[str, float]]], taxa: list[st
             parts.append(f'<line x1="{x - 3}" x2="{x - 3}" y1="{top - 6}" y2="{top + height + 8}" class="divider"/>')
         previous_group = group
     parts.append("</svg>")
-    legend = "".join(f'<span><i style="background:{TAXON_COLORS[i]}"></i>{esc(t)}</span>' for i, t in enumerate(taxa)) + f'<span><i style="background:{TAXON_COLORS[-1]}"></i>Other</span>'
-    return "".join(parts) + f'<div class="legend">{legend}</div>'
+    return f'<div class="figure">{"".join(parts)}</div>'
 
 
-def difference_table(rows: list[dict], groups: Groups, name: str, color: str, digits: int, describe=None) -> str:
+def sample_heatmap(rows: list[dict], samples: list[str], groups: Groups, peak: float, color: str, title: str) -> str:
+    """Per-sample heatmap as SVG (exportable), grouped columns, with its colour scale."""
+    if not rows or not samples:
+        return ""
+    cell, left, top = 17, 230, 44
+    grid_w, grid_h = cell * len(samples), cell * len(rows)
+    label_bottom = top + grid_h + 78
+    width = max(left + grid_w + 24, left + len(SCALE_STEPS) * 52 + 24)
+    height = label_bottom + 50
+    parts = [f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="{esc(title)}" class="heatmap" data-export-name="{esc(title)}" '
+             f'style="max-width:{width * 1.25:.0f}px">']
+    x = left
+    for group in groups.order:
+        members = [s for s in samples if groups.of(s) == group]
+        if not members:
+            continue
+        span = cell * len(members)
+        parts.append(f'<rect x="{x}" y="{top - 14}" width="{span - 1}" height="6" fill="{groups.color(group)}"/>'
+                     f'<text x="{x + span / 2:.1f}" y="{top - 20}" class="label" text-anchor="middle" style="font-weight:bold">{esc(group)}</text>')
+        x += span
+    for r, row in enumerate(rows):
+        y = top + r * cell
+        parts.append(f'<text x="{left - 6}" y="{y + 12}" class="label" text-anchor="end" style="font-style:italic">{esc(row["species"][:38])}</text>')
+        for c, sample in enumerate(samples):
+            value = row["sample_percent"][sample]
+            parts.append(f'<rect x="{left + c * cell}" y="{y}" width="{cell - 1}" height="{cell - 1}" fill="rgb({color})" '
+                         f'fill-opacity="{heat_alpha(value, peak):.3f}"><title>{esc(row["species"])} · {esc(short(sample))}: '
+                         f'{row["sample_reads"][sample]:,.0f} reads, {value:.4f}%</title></rect>')
+    previous = None
+    for c, sample in enumerate(samples):
+        cx = left + c * cell + cell / 2
+        parts.append(f'<text x="{cx:.1f}" y="{top + grid_h + 8}" class="label" transform="rotate(60 {cx:.1f} {top + grid_h + 8})">{esc(short(sample))}</text>')
+        if previous is not None and groups.of(sample) != previous:
+            parts.append(f'<line x1="{left + c * cell - .5}" x2="{left + c * cell - .5}" y1="{top - 8}" y2="{top + grid_h}" class="divider"/>')
+        previous = groups.of(sample)
+    parts.append(svg_scale(left, label_bottom + 12, peak, color, "Colour scale: within-library abundance (%)"))
+    parts.append("</svg>")
+    return f'<div class="figure">{"".join(parts)}</div>'
+
+
+def difference_table(rows: list[dict], groups: Groups, name: str, color: str, digits: int, describe=None, export: str = "") -> str:
     if not rows:
         return ""
     order = groups.order
@@ -439,8 +639,8 @@ def difference_table(rows: list[dict], groups: Groups, name: str, color: str, di
             + '</td>' for g in order)
         + f'<td><span class="dot" style="background:{groups.color(row["higher_in"])}"></span>{esc(row["higher_in"])} vs {esc(row["lower_in"])}'
         f'<small>{2 ** row["log2_fold"]:.1f}&times; higher</small></td></tr>' for row in rows)
-    return (f'<div class="table-wrap"><table><thead><tr><th>{name}</th>{group_header(groups)}<th>Largest gap</th></tr></thead>'
-            f'<tbody>{body}</tbody></table></div><p class="note">Ranked by the ratio of the highest to the lowest group mean. '
+    return (f'<div class="table-wrap"><table data-export-name="{esc(export or "largest group differences")}"><thead><tr><th>{name}</th>{group_header(groups)}<th>Largest gap</th></tr></thead>'
+            f'<tbody>{body}</tbody></table></div>{heat_scale(peak, color, "group mean abundance")}<p class="note">Ranked by the ratio of the highest to the lowest group mean. '
             'This is a descriptive ranking to guide review, not a statistical test: confirm any difference with ANCOM-BC2 or another '
             'compositional test before reporting it.</p>')
 
@@ -487,7 +687,8 @@ def render_sections(summary: dict, groups: Groups) -> dict[str, str]:
                 f'<tr><th>{esc(row["taxon"])}</th>' + "".join(
                     f'<td {heat(row["groups"][g]["mean_percent"], peak)}>{row["groups"][g]["mean_percent"]:.2f}%<small>{row["groups"][g]["prevalence"]}/{row["groups"][g]["n"]}</small></td>' for g in order)
                 + f'<td>{esc(max(order, key=lambda g: row["groups"][g]["mean_percent"]))}</td></tr>' for row in rows)
-            return f'<div class="table-wrap"><table><thead><tr><th>{name}</th>{group_header(groups)}<th>Highest mean in</th></tr></thead><tbody>{body}</tbody></table></div>'
+            return (f'<div class="table-wrap"><table data-export-name="16S {esc(name.lower())} by group"><thead><tr><th>{name}</th>{group_header(groups)}<th>Highest mean in</th></tr></thead><tbody>{body}</tbody></table></div>'
+                    + heat_scale(peak, "13,91,72", "group mean relative abundance"))
         alpha_rows = "".join(
             f'<tr><th>{esc(g)}</th><td>{s16["alpha_groups"][g]["observed_features"]["n"]}</td>'
             f'<td>{s16["alpha_groups"][g]["observed_features"]["median"]:.0f} <small>({s16["alpha_groups"][g]["observed_features"]["q1"]:.0f}–{s16["alpha_groups"][g]["observed_features"]["q3"]:.0f})</small></td>'
@@ -498,10 +699,10 @@ def render_sections(summary: dict, groups: Groups) -> dict[str, str]:
         <h3>Mean genus composition per group</h3>{stacked_bars(group_columns, genera, groups, "Mean genus composition per group")}
         <h3>Genus composition per sample, grouped</h3>{stacked_bars(sample_columns, genera, groups, "Genus composition per sample")}
         <h3>Alpha diversity per group</h3><p class="note">Every included sample was rarefied to {s16["rarefaction_depth"]:,} reads (fixed seed) before counting observed ASVs and Shannon diversity. Median (interquartile range).</p>
-        <div class="table-wrap"><table><thead><tr><th>Group</th><th>Samples</th><th>Observed ASVs</th><th>Shannon</th></tr></thead><tbody>{alpha_rows}</tbody></table></div>
+        <div class="table-wrap"><table data-export-name="16S alpha diversity by group"><thead><tr><th>Group</th><th>Samples</th><th>Observed ASVs</th><th>Shannon</th></tr></thead><tbody>{alpha_rows}</tbody></table></div>
         <h3>Phyla</h3>{taxon_table(s16["phylum"], "Phylum")}
         <h3>Top 20 genera</h3>{taxon_table(s16["genus"], "Genus")}
-        <h3>Genera with the largest differences between groups</h3>{difference_table(s16.get("genus_differences", []), groups, "Genus (mean &ge; 0.1%)", "13,91,72", 2)}
+        <h3>Genera with the largest differences between groups</h3>{difference_table(s16.get("genus_differences", []), groups, "Genus (mean &ge; 0.1%)", "13,91,72", 2, export="16S genera largest group differences")}
         <p class="note">Cells show the group mean relative abundance; the small number is how many samples in the group contain that taxon. These are descriptive summaries. Formal group tests (PERMANOVA, dispersion, ANCOM-BC2 when enabled) are reported in the Diversity and Differential abundance views.</p></section>''')
 
     target = summary["target_species"]
@@ -514,23 +715,17 @@ def render_sections(summary: dict, groups: Groups) -> dict[str, str]:
             for row in species)
         samples = target["assessable"]
         sample_peak = max((row["sample_percent"][s] for row in species[:25] for s in samples), default=1)
-        group_span = "".join(
-            f'<th colspan="{sum(groups.of(s) == g for s in samples)}" style="border-bottom:4px solid {groups.color(g)}">{esc(g)}</th>'
-            for g in order if any(groups.of(s) == g for s in samples))
-        sample_head = "".join(f'<th class="vertical">{esc(short(s))}</th>' for s in samples)
-        sample_rows = "".join(
-            f'<tr><th><em>{esc(row["species"])}</em></th>' + "".join(
-                f'<td {heat(row["sample_percent"][s], sample_peak, "59,91,165")} title="{esc(short(s))}: {row["sample_reads"][s]:,.0f} reads, {row["sample_percent"][s]:.4f}%"></td>' for s in samples) + "</tr>"
-            for row in species[:25])
         not_assessable = ", ".join(f'{short(s)} ({target["panel_reads"][s]:,.0f} panel reads)' for s in target["not_assessable"]) or "none"
         no_reference = ", ".join(target["labels_without_reference"]) or "none"
         parts["target"] = (f'''<section id="target"><h2>Target Species by group</h2>
         <div class="callout"><strong>Not assessable (&lt; {target["min_panel_reads"]:,} panel reads), left out of every denominator:</strong> {esc(not_assessable)}.<br>
         <strong>Panel labels without a reference sequence (cannot be detected in any sample):</strong> {esc(no_reference)}.</div>
-        <div class="table-wrap"><table><thead><tr><th>Species with read support</th>{group_header(groups)}</tr></thead><tbody>{body}</tbody></table></div>
+        <div class="table-wrap"><table data-export-name="Target Species by group"><thead><tr><th>Species with read support</th>{group_header(groups)}</tr></thead><tbody>{body}</tbody></table></div>
+        {heat_scale(peak, "59,91,165", "group mean within-library abundance")}
         <p class="note">Each cell: libraries with reads / assessable libraries in the group, then the group mean within-library abundance. Read support is not a clinical detection call, and absence in a low-depth library is not evidence of absence.</p>
         <h3>Per-sample heatmap, grouped (top 25 species)</h3>
-        <div class="table-wrap"><table class="sample-heat"><thead><tr><th></th>{group_span}</tr><tr><th>Species</th>{sample_head}</tr></thead><tbody>{sample_rows}</tbody></table></div></section>''')
+        {sample_heatmap(species[:25], samples, groups, sample_peak, "59,91,165", "Target Species per-sample heatmap by study group")}
+        <p class="note">Only assessable libraries are shown. Hover a cell for read count and abundance.</p></section>''')
 
     function_parts = []
     for section in summary["functions"]:
@@ -544,9 +739,10 @@ def render_sections(summary: dict, groups: Groups) -> dict[str, str]:
         describe = lambda row: f'{esc(row["description"] or row["feature"])}<small>{esc(row["feature"])}</small>'
         function_parts.append(f'''<h3>{esc(section["label"])}</h3><p class="badge-line">{esc(section["evidence_label"])}</p>
         <p class="note">Samples per group: {esc(n)}.</p>
-        <h4>Largest differences between groups (features with mean &ge; 0.01%)</h4>{difference_table(section.get("differences", []), groups, "Feature", "138,79,163", 3, describe)}
-        <h4>Most abundant features (top 25 of {section["features_total"]:,})</h4>
-        <div class="table-wrap"><table><thead><tr><th>Feature</th>{group_header(groups)}</tr></thead><tbody>{body}</tbody></table></div>''')
+        <h4>Largest differences between groups (features with mean &ge; 0.01%)</h4>{difference_table(section.get("differences", []), groups, "Feature", "138,79,163", 3, describe, export=section["label"] + " largest group differences")}
+        <h4>Most abundant features (top 25 of {section["features_total"]:,}; all features are in the Excel workbook)</h4>
+        <div class="table-wrap"><table data-export-name="{esc(section["label"])} top features by group"><thead><tr><th>Feature</th>{group_header(groups)}</tr></thead><tbody>{body}</tbody></table></div>
+        {heat_scale(peak, "138,79,163", "group mean share of the profile")}''')
     if function_parts:
         parts["function"] = f'<section id="function"><h2>Functional profile by group</h2>{"".join(function_parts)}<p class="note">Values are each feature\'s share of the sample total, averaged within the group. Low-depth libraries are left out, as in the 16S and Target Species group views.</p></section>'
     return parts
@@ -581,9 +777,16 @@ svg.bars{{width:100%;max-width:1100px;height:auto}}.grid{{stroke:#e5ebe8}}.tick,
 .legend{{display:flex;flex-wrap:wrap;gap:.6rem;font-size:.75rem;margin:.3rem 0}}.legend i{{display:inline-block;width:.7rem;height:.7rem;margin-right:.25rem;vertical-align:-1px}}
 .group-strip{{display:flex;flex-wrap:wrap;align-items:center;gap:.9rem;padding:.2rem 0 .7rem;font-size:.85rem}}
 .embedded .standalone-only,.embedded header{{display:none}}
+svg.heatmap{{width:100%;height:auto}}.legend-text{{font-size:10px;fill:#17231f}}.figure{{overflow:auto;margin:.2rem 0 .6rem}}
+.heat-scale{{display:flex;flex-wrap:wrap;align-items:center;gap:.25rem .55rem;margin:.35rem 0 .2rem;font-size:.74rem;color:var(--muted)}}
+.heat-scale em{{font-style:normal;margin-right:.2rem}}.heat-scale span{{display:inline-flex;align-items:center;gap:.2rem}}
+.heat-scale i{{display:inline-block;width:1.6rem;height:.75rem;border:1px solid var(--line)}}
+.toolbar-row{{padding:.6rem 1.25rem;border-bottom:1px solid var(--line)}}
+{EXPORT_CSS}
 </style><script>if(window.self!==window.top)document.documentElement.classList.add('embedded');</script></head><body><header>{heading}
 <p class="guard">Descriptive summaries by study group for research use only. They do not diagnose, predict individual risk or establish causality. Predicted and reference-inferred functions are not measured.</p></header>
-{nav_html}{"".join(sections)}</body></html>'''
+<div class="toolbar-row page-tools"><strong>Download</strong><a href="group_summary.xlsx" download>Excel workbook (every group table)</a><button type="button" data-print-page>Save this page as PDF</button><span>Each figure and table below also has its own download buttons.</span></div>
+{nav_html}{"".join(sections)}<script>{EXPORT_SCRIPT}</script></body></html>'''
 
 
 def run(results: Path, metadata: Path, output: Path, group_column: str, group_order: list[str] | None,
@@ -612,10 +815,12 @@ def run(results: Path, metadata: Path, output: Path, group_column: str, group_or
         "evidence_note": "Descriptive group summaries; not inferential tests and not clinical results.",
     }
     write_tsvs(output, groups, summary)
+    write_xlsx(output / "group_summary.xlsx", workbook_sheets(summary, groups))
     pages = render(summary, groups)
     for name, document in pages.items():
         (output / name).write_text(document, encoding="utf-8")
     compact = {key: value for key, value in summary.items() if key not in {"sixteen_s", "target_species", "functions"}}
+    compact["workbook"] = "group_summary.xlsx"
     compact["pages"] = {key: name for key, name in (("sixteen_s", "group_16s.html"), ("target_species", "group_target.html"),
                                                    ("functions", "group_function.html")) if name in pages}
     compact["sections"] = {
