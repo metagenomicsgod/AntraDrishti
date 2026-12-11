@@ -61,7 +61,7 @@ def _progress(label: str, blocks: int, block_size: int, total: int) -> None:
         return
     downloaded = min(blocks * block_size, total)
     percent = int(downloaded * 100 / total)
-    print(f"\rDownloading {label}: {percent:3d}%", end="", file=sys.stderr)
+    print(f"\rDownloading {label}: {percent:3d}%", end="", file=sys.stderr, flush=True)
     if downloaded >= total:
         print(file=sys.stderr)
 
@@ -143,6 +143,60 @@ def install_silva(destination: Path = SILVA_PATH, *, force: bool = False) -> dic
             "license": "CC BY 4.0", "source": url,
         }
     raise RuntimeError("SILVA classifier could not be downloaded from any source: " + "; ".join(failures))
+
+
+def install_classifier(classifier_id: str, *, force: bool = False) -> dict:
+    """Install one catalogue classifier (see gmp_classifiers.py), checksum verified."""
+    import gmp_classifiers
+
+    if classifier_id == "silva_138_2":
+        result = install_silva(force=force)
+        gmp_classifiers.record_checksum(Path(result["path"]), result["sha256"])
+        return {**result, "id": classifier_id}
+    entry = gmp_classifiers.get(classifier_id)
+    destination = gmp_classifiers.path_for(classifier_id).resolve()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    summary = {"id": classifier_id, "path": str(destination), "release": entry["release"],
+               "sha256": entry["sha256"], "license": entry["license"], "source": entry["url"]}
+    if destination.is_file() and not force:
+        observed = sha256(destination)
+        if observed == entry["sha256"]:
+            gmp_classifiers.record_checksum(destination, observed)
+            _write_classifier_attribution(entry, destination)
+            return {"status": "READY", "downloaded": False, **summary}
+        raise RuntimeError(
+            f"Existing {entry['label']} checksum mismatch at {destination}: {observed}. "
+            "Remove it or rerun with --force."
+        )
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(prefix=destination.stem + ".", suffix=".part",
+                                         dir=destination.parent, delete=False) as handle:
+            temporary = Path(handle.name)
+        _download(entry["url"], temporary, entry["sha256"], entry["label"])
+        os.replace(temporary, destination)
+        temporary = None
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    gmp_classifiers.record_checksum(destination, entry["sha256"])
+    _write_classifier_attribution(entry, destination)
+    return {"status": "INSTALLED", "downloaded": True, **summary}
+
+
+def _write_classifier_attribution(entry: dict, destination: Path) -> None:
+    destination.with_name(destination.stem + "_ATTRIBUTION.txt").write_text(
+        f"{entry['label']}\n"
+        f"Release: {entry['release']}\n"
+        f"Source: {entry['url']}\n"
+        f"Listed at: https://library.qiime2.org/data-resources\n"
+        f"License: {entry['license']}\n"
+        f"Cite: {entry['citation']}\n"
+        f"Compatible with: {entry['compatibility']}\n"
+        f"Notes: {entry['notes']}\n"
+        f"SHA-256: {entry['sha256']}\n",
+        encoding="utf-8",
+    )
 
 
 def install_public_target_reference(*, force: bool = False) -> dict:
@@ -239,8 +293,25 @@ def main() -> int:
     parser.add_argument("--force-public-target", action="store_true", help="replace a mismatched installed public Target Species reference")
     parser.add_argument("--target-reference", type=Path, help="licensed Target Species reference FASTA")
     parser.add_argument("--target-metadata", type=Path, help="matching reference-to-species metadata TSV")
+    parser.add_argument("--classifier", action="append", default=[], metavar="ID",
+                        help="install a catalogue 16S classifier (repeatable; 'all' installs every one)")
+    parser.add_argument("--list-classifiers", action="store_true", help="list installable 16S classifiers and exit")
     args = parser.parse_args()
-    if not args.silva and not args.public_target and not args.target_reference and not args.target_metadata:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import gmp_classifiers
+
+    if args.list_classifiers:
+        for entry in gmp_classifiers.CLASSIFIERS:
+            state = gmp_classifiers.status(entry["id"])
+            size = f"{entry['size_mb']} MB" if entry["size_mb"] else "~220 MB"
+            print(f"{entry['id']:<24} {state:<17} {size:>8}  {entry['label']}")
+        return 0
+    if "all" in args.classifier:
+        args.classifier = [entry["id"] for entry in gmp_classifiers.CLASSIFIERS]
+    for classifier_id in args.classifier:
+        if classifier_id not in gmp_classifiers.BY_ID:
+            parser.error(f"unknown classifier '{classifier_id}'; use --list-classifiers")
+    if not (args.silva or args.public_target or args.target_reference or args.target_metadata or args.classifier):
         args.silva = args.public_target = True
     if bool(args.target_reference) != bool(args.target_metadata):
         parser.error("--target-reference and --target-metadata must be provided together")
@@ -249,6 +320,9 @@ def main() -> int:
     try:
         if args.silva:
             result["silva_classifier"] = install_silva(force=args.force)
+        for classifier_id in dict.fromkeys(args.classifier):
+            print(f"Installing {classifier_id} ...", file=sys.stderr)
+            result[classifier_id] = install_classifier(classifier_id, force=args.force)
         if args.public_target:
             result["target_species_reference"] = install_public_target_reference(
                 force=args.force_public_target,

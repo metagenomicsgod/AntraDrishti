@@ -156,7 +156,7 @@ class PipelineStructureTests(unittest.TestCase):
         module = (ROOT / "modules/statistics/group_summary.nf").read_text(encoding="utf-8")
         report = (ROOT / "bin/gmp_report.py").read_text(encoding="utf-8")
         self.assertIn("include { STUDY_GROUP_SUMMARY } from './modules/statistics/group_summary'", main)
-        self.assertIn("STUDY_GROUP_SUMMARY(metadata_file, group_summary_inputs.collect())", main)
+        self.assertIn("STUDY_GROUP_SUMMARY(metadata_file, group_summary_inputs.collect(), gmrepo_files)", main)
         self.assertIn(".mix(group_report_inputs)", main)
         self.assertIn(".mix(ION_16S_PICRUST2.out.results)", main)
         self.assertIn("--group-column '${params.statistics_group_column}'", module)

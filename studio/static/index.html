@@ -170,8 +170,45 @@ SRR33285921</textarea>
         <section class="panel form-section">
           <div class="number">04</div><div class="form-content">
             <h2>References and analysis options</h2>
+            <div id="taxonomy-databases" class="db-picker">
+              <h3>16S taxonomy databases</h3>
+              <p class="helper">Choose which reference databases classify your 16S ASVs. SILVA is always used. Add GTDB or Greengenes2 to see each ASV's name in every database side by side. Every database is a pinned QIIME 2 classifier, checked against its published SHA-256 checksum, and recorded in the run's provenance.</p>
+              <div id="db-families" class="db-families"><p class="helper">Loading database list…</p></div>
+              <label>Main database for taxonomy tables, diversity labels and reports<select name="taxonomy_primary">
+                <option value="silva">SILVA</option>
+                <option value="gtdb_ssu">GTDB</option>
+                <option value="greengenes2">Greengenes2</option>
+                <option value="consensus">Consensus of all selected databases (name kept only to the rank where they agree)</option>
+              </select></label>
+              <p class="helper">Databases use different names for the same organisms (for example GTDB says Bacillota where SILVA says Firmicutes), so the consensus is often cut back to a higher rank. Pick one main database unless you need the cross-database agreement.</p>
+              <details><summary>Custom classifier files (expert)</summary>
+                <p class="helper">A path typed here overrides the database chosen above for that family. The file must be a QIIME 2 classifier compatible with QIIME 2 2026.1 and listed in your database manifest.</p>
+                <div class="form-grid details-grid">
+                  <label>SILVA classifier<input name="silva_classifier" placeholder="Use the database chosen above"></label>
+                  <label>GTDB classifier<input name="gtdb_ssu_classifier" placeholder="Use the database chosen above"></label>
+                  <label>Greengenes2 classifier<input name="greengenes2_classifier" placeholder="Use the database chosen above"></label>
+                  <label>NCBI RefSeq 16S classifier<input name="ncbi_16s_classifier" placeholder="Optional"></label>
+                </div>
+              </details>
+            </div>
+            <details id="gmrepo-options" class="db-picker">
+              <summary><b>Compare with published disease markers (GMrepo)</b> — optional</summary>
+              <p class="helper">GMrepo curates human gut studies and, for 184 pairs of conditions (Health against many diseases, and some diseases against each other), lists the genera that differed between them (LEfSe in each study). AntraDrishti checks each of those genera in your 16S data: is it present, which of your groups has more, is the difference significant here, and does the direction agree? It is context for your discussion, not validation: GMrepo's studies used other cohorts and methods. Needs study metadata with groups.</p>
+              <div class="form-grid">
+                <label>Find a condition<input id="gmrepo-search" type="search" placeholder="Type a condition, e.g. colitis, diabetes, obesity" autocomplete="off"></label>
+                <label>GMrepo comparison<select id="gmrepo-choice"><option value="">Off — do not compare</option></select></label>
+              </div>
+              <input type="hidden" name="gmrepo_markers">
+              <p id="gmrepo-status" class="helper"></p>
+              <div class="form-grid">
+                <label><span id="gmrepo-term1">Phenotype 1</span> = my reference group<select name="gmrepo_group1"><option value="">Choose a study group</option></select></label>
+                <fieldset class="gmrepo-targets"><legend>Compare with it as <span id="gmrepo-term2">Phenotype 2</span> (one or more)</legend><div id="gmrepo-group2-list" class="check-list"><span class="helper">Import metadata to list your groups.</span></div><input type="hidden" name="gmrepo_group2"></fieldset>
+              </div>
+              <p id="gmrepo-suggestion" class="helper"></p>
+              <p class="helper">Comparisons that fit your group names are listed first, and Studio pre-ticks a group only when its name clearly is that condition (the full name or a common abbreviation, such as Control for Health, IBD or T2D; add your own in config/gmrepo_phenotype_aliases.json). You confirm or change every match. Each compared group gets its own test against the reference group. Fetched lists are saved under references/gmrepo with the date, checksum and citation, and are not shared. Cite GMrepo (Dai et al., Nucleic Acids Res 2022) when you use this.</p>
+            </details>
             <div id="amplicon-options">
-              <div class="form-grid"><label>SILVA classifier<input name="silva_classifier" placeholder="references/silva_classifier.qza"></label><label>Amplicon denoiser<select name="amplicon_denoiser"><option value="dada2">DADA2</option><option value="deblur">Deblur</option></select></label></div>
+              <label>Amplicon denoiser<select name="amplicon_denoiser"><option value="dada2">DADA2</option><option value="deblur">Deblur</option></select></label>
               <label>Primer handling<select name="primer_status"><option value="auto">Detect automatically from read ends</option><option value="absent">Primer sequences not supplied — explicitly do not trim</option><option value="already_trimmed">Primers were already trimmed</option><option value="present">Primers are present — trim using sequences below</option></select></label>
               <div class="form-grid"><label>Forward primer<input name="primer_forward" placeholder="Optional primer sequence"></label><label>Reverse primer<input name="primer_reverse" placeholder="Optional primer sequence"></label></div>
               <div class="primer-detect-row"><button type="button" id="detect-primers" class="secondary">Detect primers from read ends</button><span id="primer-detection" class="helper">Runs automatically after libraries are detected.</span></div>
@@ -250,6 +287,23 @@ SRR33285921</textarea>
         <p id="detail-progress-summary" class="progress-summary">Preparing workflow plan&hellip;</p>
         <div class="metric-grid compact"><article><span>Completed</span><strong id="detail-completed">0</strong></article><article><span>Cached</span><strong id="detail-cached">0</strong></article><article><span>Failed</span><strong id="detail-failed">0</strong></article></div>
         <div class="detail-actions"><a id="open-report" class="primary link-button" target="_blank" hidden>Open AntraDrishti report</a><a id="open-portable-report" class="secondary link-button" target="_blank" download="gut_microbiome_report_portable.html" hidden>Download portable report</a><button id="resume-run" class="secondary" hidden>Resume failed run</button><button id="cancel-run" class="danger" hidden>Cancel run</button></div>
+        <section id="comparison-panel" class="comparison-panel" hidden>
+          <div class="recovery-heading"><div><p class="eyebrow">STUDY COMPARISONS</p><h3>Group comparisons and published disease markers</h3></div></div>
+          <p class="helper">Change the study groups or add a GMrepo comparison and AntraDrishti rebuilds the group pages, the workbook and the report from this run's results in about a minute. Nothing is re-sequenced or re-classified, and the previous report is kept in a backup folder.</p>
+          <p id="cmp-current" class="helper"></p>
+          <div class="cmp-row"><span id="cmp-metadata" class="helper"></span><input id="cmp-metadata-picker" type="file" accept=".xlsx,.xls,.csv,.tsv,.txt" hidden><label for="cmp-metadata-picker" class="secondary link-button">Use a new metadata sheet</label></div>
+          <div class="form-grid">
+            <label>Study groups come from column<select id="cmp-column"></select></label>
+            <label>Find a GMrepo condition<input id="cmp-search" type="search" placeholder="Type a condition to search GMrepo" autocomplete="off"></label>
+          </div>
+          <label>GMrepo comparison (optional)<select id="cmp-gmrepo"><option value="">Off — no GMrepo comparison</option></select></label>
+          <div id="cmp-gmrepo-groups" class="form-grid" hidden>
+            <label><span id="cmp-term1">Phenotype 1</span> = my reference group<select id="cmp-group1"></select></label>
+            <fieldset class="gmrepo-targets"><legend>Compare with it as <span id="cmp-term2">Phenotype 2</span> (one or more)</legend><div id="cmp-group2" class="check-list"></div></fieldset>
+          </div>
+          <p id="cmp-suggestion" class="helper"></p>
+          <div class="detail-actions"><button id="cmp-run" class="primary" type="button">Update comparisons and report</button><span id="cmp-status" class="helper"></span></div>
+        </section>
         <section id="recovery-panel" class="recovery-panel" hidden>
           <div class="recovery-heading"><div><p class="eyebrow">SUPERVISED FAILURE RECOVERY</p><h3>AntraDrishti Recovery Agent</h3></div><span id="recovery-source" class="agent-badge"></span></div>
           <h4 id="recovery-title"></h4>

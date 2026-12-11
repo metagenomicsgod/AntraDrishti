@@ -360,6 +360,11 @@ def write_tsvs(output: Path, groups: Groups, summary: dict) -> None:
             for row in s16["genus"]:
                 writer.writerow([row["taxon"], *[f"{row['groups'][g]['mean_percent']:.4f}" for g in groups.order],
                                  *[f"{row['groups'][g]['prevalence']}/{row['groups'][g]['n']}" for g in groups.order]])
+        gmrepo = s16.get("gmrepo") or {}
+        if gmrepo.get("status") == "AVAILABLE":
+            with (output / "gmrepo_marker_comparison.tsv").open("w", newline="", encoding="utf-8") as handle:
+                rows = gmrepo_sheet(gmrepo)[0]["rows"]
+                csv.writer(handle, delimiter="\t").writerows([["" if v is None else v for v in row] for row in rows])
     target = summary["target_species"]
     if target.get("status") == "AVAILABLE":
         with (output / "group_target_species.tsv").open("w", newline="", encoding="utf-8") as handle:
@@ -460,6 +465,7 @@ def workbook_sheets(summary: dict, groups: Groups) -> list[dict]:
                        [["genus (top 20) / library", *[short(s) for s in included]], ["group", *[groups.of(s) for s in included]]]
                        + [[row["taxon"], *[_r(row["sample_percent"].get(s, 0.0)) for s in included]] for row in top]})
         sheets.append({"name": "16S genus differences", "rows": gap_rows(s16.get("genus_differences", []), ["genus"])})
+        sheets += gmrepo_sheet(s16.get("gmrepo") or {})
     if target_ok:
         species = target["species"]
         sheets.append({"name": "Target by group", "rows":
@@ -703,7 +709,8 @@ def render_sections(summary: dict, groups: Groups) -> dict[str, str]:
         <h3>Phyla</h3>{taxon_table(s16["phylum"], "Phylum")}
         <h3>Top 20 genera</h3>{taxon_table(s16["genus"], "Genus")}
         <h3>Genera with the largest differences between groups</h3>{difference_table(s16.get("genus_differences", []), groups, "Genus (mean &ge; 0.1%)", "13,91,72", 2, export="16S genera largest group differences")}
-        <p class="note">Cells show the group mean relative abundance; the small number is how many samples in the group contain that taxon. These are descriptive summaries. Formal group tests (PERMANOVA, dispersion, ANCOM-BC2 when enabled) are reported in the Diversity and Differential abundance views.</p></section>''')
+        <p class="note">Cells show the group mean relative abundance; the small number is how many samples in the group contain that taxon. These are descriptive summaries. Formal group tests (PERMANOVA, dispersion, ANCOM-BC2 when enabled) are reported in the Diversity and Differential abundance views.</p></section>'''
+                              + gmrepo_html(s16.get("gmrepo") or {"status": "NOT_ENABLED"}))
 
     target = summary["target_species"]
     if target.get("status") == "AVAILABLE":
@@ -768,6 +775,7 @@ section{{padding:1rem 1.25rem;border-bottom:1px solid var(--line)}}h2{{font:600 
 .guard{{margin:.5rem 0 0;color:var(--muted);font-size:.82rem}}.badge-line{{display:inline-block;background:#f3ecf7;color:#5e2f78;border-radius:6px;padding:.2rem .5rem;font-size:.78rem}}
 .group-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.75rem}}
 .group-card{{border:1px solid var(--line);border-top:5px solid;border-radius:8px;padding:.7rem}}.group-card h3{{margin:0 0 .2rem}}
+.gmrepo-detail{{border:1px solid var(--line);border-radius:6px;padding:.5rem .7rem;margin:.7rem 0}}.gmrepo-detail>summary{{cursor:pointer}}
 .chips{{display:flex;flex-wrap:wrap;gap:.25rem;margin-top:.45rem}}.chip{{background:var(--wash);border:1px solid var(--line);border-radius:4px;padding:.05rem .35rem;font-size:.75rem}}
 .table-wrap{{overflow:auto;max-width:100%}}table{{border-collapse:collapse;font-size:.82rem}}
 th,td{{padding:.35rem .5rem;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}}td small,th small{{display:block;color:inherit;opacity:.75;font-size:.7rem}}
@@ -789,8 +797,177 @@ svg.heatmap{{width:100%;height:auto}}.legend-text{{font-size:10px;fill:#17231f}}
 {nav_html}{"".join(sections)}<script>{EXPORT_SCRIPT}</script></body></html>'''
 
 
+def split_groups(value: str | list[str]) -> list[str]:
+    items = value if isinstance(value, list) else str(value or "").split(",")
+    return [item.strip() for item in items if str(item).strip()]
+
+
+def gmrepo_section(sixteen_s: dict, groups: Groups, markers_path: Path | None, group1: str,
+                   group2: str | list[str], permutations: int, seed: int) -> dict:
+    """GMrepo marker comparisons for the 16S genera (one reference group against each chosen group),
+    or a reason they were not run."""
+    if not markers_path:
+        return {"status": "NOT_ENABLED"}
+    if sixteen_s.get("status") != "AVAILABLE":
+        return {"status": "NOT_AVAILABLE", "reason": "16S genus profiles are not available"}
+    import gmp_gmrepo
+    canonical = {g.lower(): g for g in groups.order}
+    g1 = canonical.get(group1.strip().lower())
+    wanted = split_groups(group2)
+    resolved = [canonical.get(g.lower()) for g in wanted]
+    missing = [w for w, r in zip(wanted, resolved) if not r]
+    targets = list(dict.fromkeys(r for r in resolved if r and r != g1))
+    if not g1 or missing or not targets:
+        problem = (f"'{group1}' is not a study group" if not g1 else
+                   f"not study groups: {', '.join(missing)}" if missing else "choose at least one group to compare")
+        return {"status": "NOT_AVAILABLE", "reason":
+                f"Match the GMrepo phenotypes to study groups ({problem}). Groups in this run: {', '.join(groups.order)}."}
+    markers = gmp_gmrepo.load_markers(markers_path)
+    return gmp_gmrepo.compare_many(markers, sixteen_s["genus_all"], sixteen_s["included"], groups.of, g1, targets,
+                                   permutations=permutations, seed=seed)
+
+
+def _comparisons(section: dict) -> list[dict]:
+    """Comparisons in a GMrepo section; older single-comparison summaries are one comparison."""
+    if section.get("status") != "AVAILABLE":
+        return []
+    return section.get("comparisons") or ([section] if "comparison" in section else [])
+
+
+def gmrepo_sheet(section: dict) -> list[dict]:
+    comparisons = _comparisons(section)
+    if not comparisons:
+        return []
+    rows = [["Study comparison", "GMrepo genus", "NCBI taxon ID", "GMrepo: enriched in", "GMrepo LDA by project", "Verdict",
+             "Match to study taxa", "Study taxa", "Reference group mean %", "Compared group mean %",
+             "Reference samples with genus", "Compared samples with genus", "log2 (compared/reference)",
+             "Higher in (this study)", "p (permutation)", "q (BH)"]]
+    novel = [["Study comparison", "Genus (significant in this study, not a GMrepo marker)", "Reference group mean %",
+              "Compared group mean %", "log2 (compared/reference)", "Higher in", "p", "q"]]
+    for c in comparisons:
+        label = f'{c["group2"]} vs {c["group1"]}'
+        for r in c["comparison"]:
+            rows.append([label, r["gmrepo_genus"], r["ncbi_taxon_id"], r["gmrepo_enriched_in"], r["gmrepo_lda"], r["verdict"],
+                         r["match"], r["study_taxa"], _num(r["mean1"]), _num(r["mean2"]), r["prevalence1"], r["prevalence2"],
+                         _num(r["log2_ratio"], 4), r["study_higher_in"], _num(r["p_value"], 4), _num(r["q_value"], 4)])
+        for r in c["study_only_significant"]:
+            novel.append([label, r["taxon"], _num(r["mean1"]), _num(r["mean2"]), _num(r["log2_ratio"], 4), r["higher_in"],
+                          _num(r["p_value"], 4), _num(r["q_value"], 4)])
+    first = comparisons[0]
+    snap = first["snapshot"]
+    matched = "; ".join(f'{c["term2"]} = {c["group2"]} (n={c["n2"]})' for c in comparisons)
+    about = [["GMrepo comparison", f'{first["term1"]} vs {first["term2"]}'],
+             ["Reference group", f'{first["term1"]} = {first["group1"]} (n={first["n1"]})'],
+             ["Compared groups", matched],
+             ["Source", snap.get("comparison_url")], ["Fetched (UTC)", snap.get("fetched_at_utc")],
+             ["Snapshot SHA-256", snap.get("sha256")], ["Cite", snap.get("citation")], ["Terms", snap.get("terms")],
+             ["Test", f'Two-sided permutation test on genus relative abundance, {first["permutations"]} permutations, seed {first["seed"]}; '
+                      f'Benjamini-Hochberg within each comparison over all genera tested'],
+             ["Caveat", first["caveat"]]]
+    return [{"name": "GMrepo comparison", "rows": rows},
+            {"name": "Study-only differences", "rows": novel},
+            {"name": "GMrepo about", "rows": [["Item", "Value"], *about]}]
+
+
+def _num(value, digits: int = 6):
+    if value is None or (isinstance(value, float) and math.isnan(value)):
+        return None
+    return round(float(value), digits)
+
+
+VERDICT_COLORS = {
+    "Same direction, supported": "#0d6248", "Same direction, not significant": "#5f9e84",
+    "Opposite direction, significant": "#a83a3a", "Opposite direction, not significant": "#c98a6b",
+    "GMrepo projects disagree": "#8a6d1f", "Not detected in this study": "#7b8784",
+    "No difference in this study": "#7b8784", "Too few samples to test": "#7b8784",
+}
+
+
+def gmrepo_html(section: dict) -> str:
+    if section.get("status") == "NOT_ENABLED":
+        return ""
+    if section.get("status") != "AVAILABLE":
+        return (f'<section id="gmrepo"><h2>Comparison with GMrepo disease markers</h2>'
+                f'<div class="callout">Not run: {esc(section.get("reason", ""))}</div></section>')
+    comparisons = _comparisons(section)
+    first = comparisons[0]
+    t1, t2, g1 = first["term1"], first["term2"], first["group1"]
+    snap = first["snapshot"]
+    projects = ", ".join(f'{p.get("project_id")} ({p.get("markers")} markers)' for p in snap.get("projects") or [])
+
+    def color(verdict: str) -> str:
+        return VERDICT_COLORS.get(verdict.split(" (q")[0], "#333")
+
+    def short(verdict: str) -> str:
+        return {"Same direction, not significant": "Same, n.s.", "Opposite direction, not significant": "Opposite, n.s.",
+                "Opposite direction, significant": "Opposite, q<0.05", "GMrepo projects disagree": "GMrepo mixed",
+                "Not detected in this study": "Not detected", "No difference in this study": "No difference",
+                "Too few samples to test": "Too few samples"}.get(verdict, "Same, q<0.05" if verdict.startswith("Same direction, supported") else verdict)
+
+    head = "".join(f"<th>{esc(c['group2'])} vs {esc(g1)}<small>n={c['n2']} vs {c['n1']}</small></th>" for c in comparisons)
+    by_genus = [{r["gmrepo_genus"]: r for r in c["comparison"]} for c in comparisons]
+    matrix = "".join(
+        f'<tr><th><em>{esc(r["gmrepo_genus"])}</em></th><td>{esc(r["gmrepo_enriched_in"])}</td>'
+        + "".join(f'<td><b style="color:{color(m[r["gmrepo_genus"]]["verdict"])}">{esc(short(m[r["gmrepo_genus"]]["verdict"]))}</b>'
+                  f'<small>{esc(m[r["gmrepo_genus"]]["study_higher_in"] and "higher in " + m[r["gmrepo_genus"]]["study_higher_in"])}</small></td>'
+                  for m in by_genus)
+        + '</tr>' for r in first["comparison"])
+    details = "".join(gmrepo_comparison_html(c, i == 0) for i, c in enumerate(comparisons))
+    return f'''<section id="gmrepo"><h2>Comparison with GMrepo disease markers: {esc(t1)} vs {esc(t2)}</h2>
+    <div class="callout"><strong>Context, not validation.</strong> {esc(first["caveat"])}</div>
+    <p class="note">You matched <b>{esc(t1)} = {esc(g1)}</b> (reference) and compared it with {", ".join(f"<b>{esc(c['group2'])}</b>" for c in comparisons)} as <b>{esc(t2)}</b>.
+    Each GMrepo marker genus (LEfSe, per project; LDA &lt; 0 enriched in {esc(t1)}, &gt; 0 in {esc(t2)}) is looked up among this study's 16S genera.
+    Group means use libraries with at least the 16S minimum reads. Two-sided permutation test ({first["permutations"]} permutations, seed {first["seed"]}),
+    Benjamini-Hochberg within each comparison. GMrepo projects: {esc(projects)}.</p>
+    <h3>Overview: every GMrepo marker genus in each comparison</h3>
+    <div class="table-wrap"><table data-export-name="GMrepo overview"><thead><tr><th>GMrepo marker genus</th><th>GMrepo: enriched in</th>{head}</tr></thead><tbody>{matrix}</tbody></table></div>
+    {details}
+    <p class="note">Source: <a href="{esc(snap.get("comparison_url") or "")}">GMrepo</a>, fetched {esc(snap.get("fetched_at_utc") or "")} (SHA-256 {esc((snap.get("sha256") or "")[:12])}…).
+    Cite: {esc(snap.get("citation") or "")}. Genus names are matched by name; "similar name" rows combine SILVA group names such as
+    "Clostridium sensu stricto 1" and are shown under the GMrepo genus. Names that differ between databases may be missed.</p></section>'''
+
+
+def gmrepo_comparison_html(section: dict, open_: bool) -> str:
+    g1, g2, t1, t2 = section["group1"], section["group2"], section["term1"], section["term2"]
+    chips = "".join(f'<span class="chip" style="border-color:{VERDICT_COLORS.get(k.split(" (q")[0], "#999")}">{esc(k)}: {v}</span>'
+                    for k, v in sorted(section["verdict_counts"].items(), key=lambda kv: -kv[1]))
+
+    def fmt(value, pattern):
+        return "—" if value is None or (isinstance(value, float) and math.isnan(value)) else pattern.format(value)
+
+    body = "".join(
+        f'<tr><th><em>{esc(r["gmrepo_genus"])}</em><small>{esc(r["study_taxa"] if r["match"] == "similar name" else "")}</small></th>'
+        f'<td>{esc(r["gmrepo_enriched_in"])}<small>{esc(r["gmrepo_lda"])}</small></td>'
+        f'<td>{fmt(r["mean1"], "{:.3f}%")}<small>{fmt(r["prevalence1"], "{}/" + str(section["n1"]))}</small></td>'
+        f'<td>{fmt(r["mean2"], "{:.3f}%")}<small>{fmt(r["prevalence2"], "{}/" + str(section["n2"]))}</small></td>'
+        f'<td>{esc(r["study_higher_in"] or "—")}</td><td>{fmt(r["q_value"], "{:.3f}")}</td>'
+        f'<td><b style="color:{VERDICT_COLORS.get(r["verdict"].split(" (q")[0], "#333")}">{esc(r["verdict"])}</b></td></tr>'
+        for r in section["comparison"])
+    novel = "".join(
+        f'<tr><th>{esc(r["taxon"])}</th><td>{r["mean1"]:.3f}%</td><td>{r["mean2"]:.3f}%</td><td>{esc(r["higher_in"])}</td><td>{r["q_value"]:.3f}</td></tr>'
+        for r in section["study_only_significant"]) or '<tr><td colspan="5">None at q &lt; 0.05.</td></tr>'
+    small = '' if section["testable"] else '<div class="callout">At least one group has fewer than 3 libraries, so no test was run.</div>'
+    return f'''<details class="gmrepo-detail" {'open' if open_ else ''}><summary><b>{esc(g2)} ({esc(t2)}) vs {esc(g1)} ({esc(t1)})</b> — n={section["n2"]} vs {section["n1"]}, {section["genera_tested"]} genera tested</summary>
+    {small}<div class="chips">{chips}</div>
+    <div class="table-wrap"><table data-export-name="GMrepo {esc(g2)} vs {esc(g1)}"><thead><tr><th>GMrepo marker genus</th><th>GMrepo: enriched in (LDA by project)</th>
+    <th>{esc(g1)} mean</th><th>{esc(g2)} mean</th><th>Higher in this study</th><th>q</th><th>Verdict</th></tr></thead><tbody>{body}</tbody></table></div>
+    <h3>Genera that differ between {esc(g2)} and {esc(g1)} but are not GMrepo markers</h3>
+    <div class="table-wrap"><table data-export-name="Study-only {esc(g2)} vs {esc(g1)}"><thead><tr><th>Genus</th><th>{esc(g1)} mean</th><th>{esc(g2)} mean</th><th>Higher in</th><th>q</th></tr></thead><tbody>{novel}</tbody></table></div></details>'''
+
+
+def gmrepo_compact(section: dict) -> dict:
+    """Small JSON summary of the GMrepo comparisons (the full tables are in the TSV and workbook)."""
+    drop = {"comparison", "study_only_significant", "comparisons"}
+    compact = {k: v for k, v in section.items() if k not in drop}
+    if section.get("comparisons"):
+        compact["comparisons"] = [{k: v for k, v in c.items() if k not in drop | {"snapshot", "caveat"}}
+                                  for c in section["comparisons"]]
+    return compact
+
+
 def run(results: Path, metadata: Path, output: Path, group_column: str, group_order: list[str] | None,
-        min_16s_reads: int, min_target_reads: int, seed: int) -> dict:
+        min_16s_reads: int, min_target_reads: int, seed: int, gmrepo_markers: Path | None = None,
+        gmrepo_group1: str = "", gmrepo_group2: str | list[str] = "", permutations: int = 999) -> dict:
     groups = Groups(metadata, group_column, group_order)
     output.mkdir(parents=True, exist_ok=True)
     if len(groups.order) == 0:
@@ -801,6 +978,9 @@ def run(results: Path, metadata: Path, output: Path, group_column: str, group_or
     sixteen_s = summarise_16s(results, groups, min_16s_reads, seed)
     target = summarise_target(results, groups, min_target_reads)
     functions = summarise_functions(results, groups, sixteen_s.get("included", []), target.get("assessable", []))
+    if sixteen_s.get("status") == "AVAILABLE" or gmrepo_markers:
+        sixteen_s["gmrepo"] = gmrepo_section(sixteen_s, groups, gmrepo_markers, gmrepo_group1, gmrepo_group2,
+                                             permutations, seed)
     biological = {}
     for library in sixteen_s.get("samples", []) + target.get("samples", []):
         biological.setdefault(clean_library(library), groups.of(library))
@@ -825,6 +1005,7 @@ def run(results: Path, metadata: Path, output: Path, group_column: str, group_or
                                                    ("functions", "group_function.html")) if name in pages}
     compact["sections"] = {
         "sixteen_s": {k: sixteen_s.get(k) for k in ("status", "included", "excluded_low_depth", "rarefaction_depth", "min_reads")},
+        "gmrepo": gmrepo_compact(sixteen_s.get("gmrepo") or {"status": "NOT_ENABLED"}),
         "target_species": {k: target.get(k) for k in ("status", "assessable", "not_assessable", "min_panel_reads")},
         "functions": [{"label": f["label"], "evidence": f["evidence"], "samples": len(f["samples"])} for f in functions],
     }
@@ -842,10 +1023,17 @@ def main() -> int:
     parser.add_argument("--min-16s-reads", type=int, default=1000)
     parser.add_argument("--min-target-reads", type=int, default=1000)
     parser.add_argument("--seed", type=int, default=17)
+    parser.add_argument("--permutations", type=int, default=999)
+    parser.add_argument("--gmrepo-markers", default="", help="GMrepo comparison snapshot TSV (gmp_gmrepo.py fetch)")
+    parser.add_argument("--gmrepo-group1", default="", help="study group matching GMrepo phenotype 1 (e.g. Health)")
+    parser.add_argument("--gmrepo-group2", default="",
+                        help="study group(s) matching GMrepo phenotype 2 (the disease); comma-separated to compare several")
     args = parser.parse_args()
+    markers = Path(args.gmrepo_markers) if args.gmrepo_markers and Path(args.gmrepo_markers).stat().st_size > 0 else None
     summary = run(Path(args.results), Path(args.metadata), Path(args.output_dir), args.group_column,
                   [g for g in args.group_order.split(",") if g.strip()] or None,
-                  args.min_16s_reads, args.min_target_reads, args.seed)
+                  args.min_16s_reads, args.min_target_reads, args.seed, markers,
+                  args.gmrepo_group1, args.gmrepo_group2, args.permutations)
     print(json.dumps({k: summary.get(k) for k in ("status", "group_column", "groups")}, indent=2))
     return 0
 

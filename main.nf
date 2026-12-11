@@ -71,6 +71,21 @@ workflow {
         if (analysis_mode in ['generic_16s', 'combined_16s_target_panel'] && !params.silva_classifier) {
             error "16S analysis requires --silva_classifier classifier.qza"
         }
+        def primary_classifiers = [silva: params.silva_classifier, gtdb_ssu: params.gtdb_ssu_classifier,
+                                   greengenes2: params.greengenes2_classifier, ncbi_refseq_16s: params.ncbi_16s_classifier]
+        if (!(params.taxonomy_primary in ['consensus'] + primary_classifiers.keySet())) {
+            error "--taxonomy_primary must be consensus, silva, gtdb_ssu, greengenes2 or ncbi_refseq_16s"
+        }
+        if (params.gmrepo_markers && !(params.gmrepo_group1 && params.gmrepo_group2)) {
+            error "--gmrepo_markers needs --gmrepo_group1 and --gmrepo_group2: the study groups matching the GMrepo phenotypes"
+        }
+        if (params.gmrepo_markers && !metadata_present) {
+            error "--gmrepo_markers compares study groups and needs cohort metadata with a populated group column"
+        }
+        if (analysis_mode in ['generic_16s', 'combined_16s_target_panel'] &&
+            params.taxonomy_primary != 'consensus' && !primary_classifiers[params.taxonomy_primary]) {
+            error "--taxonomy_primary ${params.taxonomy_primary} needs its classifier: supply the matching --*_classifier"
+        }
         if (!(params.ion_target_strategy in ['vendor', '16s_panel_screen'])) {
             error "--ion_target_strategy must be vendor or 16s_panel_screen"
         }
@@ -321,7 +336,11 @@ workflow {
         // summaries per metadata group, with samples ordered group by group.
         group_report_inputs = channel.empty()
         if (metadata_present) {
-            STUDY_GROUP_SUMMARY(metadata_file, group_summary_inputs.collect())
+            def gmrepo_files = params.gmrepo_markers
+                ? [file(params.gmrepo_markers, checkIfExists: true),
+                   file(params.gmrepo_markers.toString().replaceAll(/\.tsv$/, '.json'), checkIfExists: true)]
+                : [file("${projectDir}/assets/gmrepo_not_selected.tsv", checkIfExists: true)]
+            STUDY_GROUP_SUMMARY(metadata_file, group_summary_inputs.collect(), gmrepo_files)
             group_report_inputs = STUDY_GROUP_SUMMARY.out.summary
         }
         ROUTE_ANALYSIS(validation.manifest)
