@@ -1,5 +1,7 @@
 import json
+import os
 import re
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -58,6 +60,39 @@ class PipelineStructureTests(unittest.TestCase):
         self.assertIn("task.exitStatus in [137, 143]", config)
         self.assertIn("task.attempt <= 2 ? 'retry' : 'ignore'", config)
 
+    def test_picrust2_places_asvs_in_bounded_epa_ng_chunks(self):
+        module = (ROOT / "modules/generic_16s/picrust2.nf").read_text(encoding="utf-8")
+        shim = (ROOT / "bin/gmp_epa_ng_chunked.sh").read_text(encoding="utf-8")
+        self.assertIn("gmp_epa_ng_chunked.sh epa_ng_chunked/epa-ng", module)
+        self.assertIn('export PATH="\\$PWD/epa_ng_chunked:\\$PATH"', module)
+        self.assertLess(module.index("epa_ng_chunked:"), module.index("picrust2_pipeline.py"))
+        self.assertIn('exec "$real" "${args[@]}"', shim)
+        self.assertNotIn("\r\n", shim)
+
+    def test_picrust2_runs_under_memory_cap_and_reports_overrun_without_retry(self):
+        module = (ROOT / "modules/generic_16s/picrust2.nf").read_text(encoding="utf-8")
+        helper = (ROOT / "bin/gmp_memory_capped.sh").read_text(encoding="utf-8")
+        self.assertIn("bin/gmp_memory_capped.sh picrust2_pipeline.py", module)
+        self.assertIn("grep -q '^memory_cap_exceeded'", module)
+        self.assertIn("memory limit set to protect the computer", module)
+        self.assertIn('-p MemoryMax="${cap_mb}M"', helper)
+        self.assertIn("-p OOMPolicy=kill", helper)
+        self.assertIn('exec "$@"', helper)  # uncapped fallback without systemd
+        self.assertNotIn("\r\n", helper)
+
+    def test_memory_cap_helper_passes_through_results(self):
+        import subprocess
+        import shutil
+        if shutil.which("bash") is None or not Path("/proc/meminfo").exists():
+            self.skipTest("needs Linux bash")
+        helper = str(ROOT / "bin/gmp_memory_capped.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {**os.environ, "GMP_MEMORY_CAP_STATUS": str(Path(tmp) / "status")}
+            ok = subprocess.run(["bash", helper, "python3", "-c", "print('hi')"], capture_output=True, text=True, env=env)
+            failed = subprocess.run(["bash", helper, "python3", "-c", "import sys; sys.exit(3)"], env=env)
+        self.assertEqual((ok.returncode, ok.stdout.strip()), (0, "hi"))
+        self.assertEqual(failed.returncode, 3)
+
     def test_wsl_profile_keeps_optional_picrust_from_blocking_core_report(self):
         config = (ROOT / "config/wsl-stable.config").read_text(encoding="utf-8")
         self.assertIn("task.attempt <= 2 ? 'retry' : 'ignore'", config)
@@ -112,6 +147,21 @@ class PipelineStructureTests(unittest.TestCase):
         self.assertIn("NORMALIZE_READS(libraries)", main)
         self.assertIn("analysis_libraries = NORMALIZE_READS.out.libraries", main)
         self.assertIn("BAM_TO_FASTQ(bam_files)", normalizer)
+        # One converted FASTQ must still travel as a list, or the 16S step splits its path into folder names.
+        self.assertIn("reads instanceof List ? reads : [reads]", normalizer)
+        self.assertIn("input_type.fastq.mix(converted)", normalizer)
+
+    def test_study_group_summary_runs_with_metadata_and_feeds_report(self):
+        main = (ROOT / "main.nf").read_text(encoding="utf-8")
+        module = (ROOT / "modules/statistics/group_summary.nf").read_text(encoding="utf-8")
+        report = (ROOT / "bin/gmp_report.py").read_text(encoding="utf-8")
+        self.assertIn("include { STUDY_GROUP_SUMMARY } from './modules/statistics/group_summary'", main)
+        self.assertIn("STUDY_GROUP_SUMMARY(metadata_file, group_summary_inputs.collect())", main)
+        self.assertIn(".mix(group_report_inputs)", main)
+        self.assertIn(".mix(ION_16S_PICRUST2.out.results)", main)
+        self.assertIn("--group-column '${params.statistics_group_column}'", module)
+        self.assertIn('"group_summary*.json"', report)
+        self.assertIn('src="statistics/group_summary/group_summary.html"', report)
 
     def test_generic_16s_primer_state_controls_cutadapt(self):
         workflow = (ROOT / "workflows/generic_16s_short.nf").read_text(encoding="utf-8")

@@ -1,4 +1,5 @@
 include { QIIME2_ION_16S } from '../modules/ion/qiime2_16s'
+include { QIIME2_ION_ORIENT_ASVS } from '../modules/ion/orient_asvs'
 include { ION_TARGET_IMPORT } from '../modules/ion/target_import'
 include { ION_TARGET_MAPPING } from '../modules/ion/target_mapping'
 include { ION_TARGET_REFERENCE_VALIDATE; ION_TARGET_REFERENCE_INDEX } from '../modules/ion/target_reference'
@@ -27,20 +28,28 @@ workflow ION_AMPLISEQ {
             tuple(entries.collect { it[0] }, entries.collectMany { it[1] as List })
         }
     QIIME2_ION_16S(ion16s)
-    ION_TABLE_EXPORT(QIIME2_ION_16S.out.table)
+    // Every downstream 16S step uses the oriented, de-duplicated ASVs.
+    QIIME2_ION_ORIENT_ASVS(
+        QIIME2_ION_16S.out.table,
+        QIIME2_ION_16S.out.sequences,
+        file(params.silva_classifier, checkIfExists: true)
+    )
+    oriented_table = QIIME2_ION_ORIENT_ASVS.out.table
+    oriented_sequences = QIIME2_ION_ORIENT_ASVS.out.sequences
+    ION_TABLE_EXPORT(oriented_table)
 
-    ION_SILVA_TAXONOMY(QIIME2_ION_16S.out.sequences, file(params.silva_classifier, checkIfExists: true))
+    ION_SILVA_TAXONOMY(oriented_sequences, file(params.silva_classifier, checkIfExists: true))
     taxonomy_tables = ION_SILVA_TAXONOMY.out.taxonomy_tsv.map { table -> tuple('silva', table) }
     if (params.gtdb_ssu_classifier) {
-        ION_GTDB_TAXONOMY(QIIME2_ION_16S.out.sequences, file(params.gtdb_ssu_classifier, checkIfExists: true))
+        ION_GTDB_TAXONOMY(oriented_sequences, file(params.gtdb_ssu_classifier, checkIfExists: true))
         taxonomy_tables = taxonomy_tables.mix(ION_GTDB_TAXONOMY.out.taxonomy_tsv.map { table -> tuple('gtdb_ssu', table) })
     }
     if (params.greengenes2_classifier) {
-        ION_GREENGENES2_TAXONOMY(QIIME2_ION_16S.out.sequences, file(params.greengenes2_classifier, checkIfExists: true))
+        ION_GREENGENES2_TAXONOMY(oriented_sequences, file(params.greengenes2_classifier, checkIfExists: true))
         taxonomy_tables = taxonomy_tables.mix(ION_GREENGENES2_TAXONOMY.out.taxonomy_tsv.map { table -> tuple('greengenes2', table) })
     }
     if (params.ncbi_16s_classifier) {
-        ION_NCBI_TAXONOMY(QIIME2_ION_16S.out.sequences, file(params.ncbi_16s_classifier, checkIfExists: true))
+        ION_NCBI_TAXONOMY(oriented_sequences, file(params.ncbi_16s_classifier, checkIfExists: true))
         taxonomy_tables = taxonomy_tables.mix(ION_NCBI_TAXONOMY.out.taxonomy_tsv.map { table -> tuple('ncbi_refseq_16s', table) })
     }
     consensus_input = taxonomy_tables.collect(flat: false).map { entries ->
@@ -78,9 +87,10 @@ workflow ION_AMPLISEQ {
     }
 
     emit:
-    ion_16s_table = QIIME2_ION_16S.out.table
+    ion_16s_table = oriented_table
     ion_16s_table_tsv = ION_TABLE_EXPORT.out.tsv
-    ion_16s_sequences = QIIME2_ION_16S.out.sequences
+    ion_16s_sequences = oriented_sequences
+    ion_16s_orientation_summary = QIIME2_ION_ORIENT_ASVS.out.summary
     ion_16s_taxonomy = ION_SILVA_TAXONOMY.out.taxonomy
     ion_16s_consensus_taxonomy = ION_TAXONOMY_CONSENSUS.out.consensus
     target_species = target_species

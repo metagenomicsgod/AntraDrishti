@@ -27,14 +27,36 @@ process PICRUST2_FUNCTION {
       --min-prevalence ${params.picrust2_min_prevalence} \
       --max-features ${params.picrust2_max_features} \
       --summary picrust2/feature_filter_summary.json
+    # Place ASVs in batches of 500 instead of PICRUSt2's fixed 5000 so epa-ng
+    # memory stays bounded; placements are per-sequence and therefore unchanged.
+    export GMP_REAL_EPA_NG=\$(command -v epa-ng)
+    export GMP_EPA_NG_CHUNK_SIZE=500
+    mkdir -p epa_ng_chunked
+    cp ${projectDir}/bin/gmp_epa_ng_chunked.sh epa_ng_chunked/epa-ng
+    chmod +x epa_ng_chunked/epa-ng
+    export PATH="\$PWD/epa_ng_chunked:\$PATH"
+    # PICRUSt2 2.6 needs >12 GB to read its reference trait tables and ~18 GB plus
+    # swap for placement.  Run it under a hard memory cap so an overrun stops only
+    # PICRUSt2 instead of crashing WSL (and Studio with every running analysis).
+    export GMP_MEMORY_CAP_STATUS=picrust2/memory_cap_status.txt
     set +e
-    picrust2_pipeline.py \
+    bash ${projectDir}/bin/gmp_memory_capped.sh picrust2_pipeline.py \
       -s exported_sequences/dna-sequences.filtered.fasta \
       -i exported_table/feature-table.filtered.biom \
       -o picrust2/raw -p ${task.cpus} \
       > picrust2/picrust2.stdout.log 2> picrust2/picrust2.stderr.log
     picrust_status=\$?
     set -e
+    if [[ \$picrust_status -ne 0 ]] && grep -q '^memory_cap_exceeded' picrust2/memory_cap_status.txt; then
+      cap_gb=\$(awk -F'cap_mb=' '{split(\$2, a, " "); printf "%.1f", a[1] / 1024}' picrust2/memory_cap_status.txt)
+      python3 ${projectDir}/bin/gmp_function_summary.py \
+        --method PICRUSt2 --version 2.6.3 --evidence predicted \
+        --source-branch '${source_branch}' \
+        --unavailable-reason "PICRUSt2 was stopped because it needed more than the \${cap_gb} GB memory limit set to protect the computer. Taxonomy, diversity and Target Species results are unaffected. PICRUSt2 2.6 needs about 32 GB of memory (RAM plus swap); rerun on a machine with more memory or raise the WSL memory setting." \
+        --output picrust2.functional_summary.json
+      cp picrust2.functional_summary.json picrust2/picrust2.functional_summary.json
+      exit 0
+    fi
     if [[ \$picrust_status -ne 0 ]]; then
       if grep -q 'input sequences aligned poorly to reference sequences' picrust2/picrust2.stderr.log; then
         python3 ${projectDir}/bin/gmp_function_summary.py \

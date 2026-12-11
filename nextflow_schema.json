@@ -104,9 +104,12 @@
     "statistics_permutations": {"type": "integer", "minimum": 99, "default": 999},
     "statistics_seed": {"type": "integer", "default": 17},
     "statistics_min_group_size": {"type": "integer", "minimum": 2, "default": 3},
+    "statistics_group_order": {"type": "string", "default": "", "description": "Comma-separated display order of study groups; empty keeps metadata order"},
+    "group_summary_min_16s_reads": {"type": "integer", "minimum": 0, "default": 1000},
+    "group_summary_min_target_reads": {"type": "integer", "minimum": 0, "default": 1000},
     "diversity_alpha_view": {
       "type": "string",
-      "enum": ["box", "raincloud", "points"],
+      "enum": ["sample", "box", "raincloud", "points"],
       "default": "box",
       "description": "Initial alpha-diversity graph; all graph types remain available in the interactive report"
     },

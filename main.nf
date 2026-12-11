@@ -30,6 +30,7 @@ include { ANCOMBC2_DIFFERENTIAL_ABUNDANCE as GENERIC_16S_ANCOMBC2 } from './modu
 include { ANCOMBC2_DIFFERENTIAL_ABUNDANCE as ION_16S_ANCOMBC2 } from './modules/statistics/ancombc2'
 include { PANEL_SPECIES_OVERLAY as GENERIC_16S_PANEL_OVERLAY } from './modules/generic_16s/panel_overlay'
 include { PANEL_SPECIES_OVERLAY as ION_16S_PANEL_OVERLAY } from './modules/generic_16s/panel_overlay'
+include { STUDY_GROUP_SUMMARY } from './modules/statistics/group_summary'
 
 workflow {
     if (!params.input) {
@@ -130,6 +131,7 @@ workflow {
         mock_quality_report_inputs = channel.empty()
         panel_overlay_report_inputs = channel.empty()
         target_species_report_inputs = channel.empty()
+        group_summary_inputs = channel.empty()
         analysis_metadata = metadata_file
         if (metadata_present) {
             EXPAND_LIBRARY_METADATA(metadata_file, validation.samplesheet)
@@ -175,7 +177,11 @@ workflow {
                     GENERIC_16S_SHORT.out.rep_seqs
                 )
                 functional_report_inputs = GENERIC_16S_PICRUST2.out.summary
+                group_summary_inputs = group_summary_inputs.mix(GENERIC_16S_PICRUST2.out.results)
             }
+            group_summary_inputs = group_summary_inputs
+                .mix(GENERIC_16S_SHORT.out.asv_table_tsv)
+                .mix(phylogeny_report_inputs)
             if (metadata_present && params.qiime_sampling_depth > 0) {
                 GENERIC_16S_CORE_DIVERSITY(
                     GENERIC_16S_SHORT.out.asv_table,
@@ -247,6 +253,7 @@ workflow {
                     ION_AMPLISEQ.out.ion_16s_sequences
                 )
                 functional_report_inputs = ION_16S_PICRUST2.out.summary
+                group_summary_inputs = group_summary_inputs.mix(ION_16S_PICRUST2.out.results)
             }
             if (metadata_present && params.qiime_sampling_depth > 0) {
                 ION_16S_CORE_DIVERSITY(
@@ -305,6 +312,17 @@ workflow {
                     .mix(ION_TARGET_COHORT_STATISTICS.out.contaminant_summary)
                     .mix(ion_ancombc2_summary)
             }
+            group_summary_inputs = group_summary_inputs
+                .mix(ION_AMPLISEQ.out.ion_16s_table_tsv)
+                .mix(phylogeny_report_inputs)
+                .mix(target_species_report_inputs)
+        }
+        // Study-group view: descriptive 16S, Target Species and functional
+        // summaries per metadata group, with samples ordered group by group.
+        group_report_inputs = channel.empty()
+        if (metadata_present) {
+            STUDY_GROUP_SUMMARY(metadata_file, group_summary_inputs.collect())
+            group_report_inputs = STUDY_GROUP_SUMMARY.out.summary
         }
         ROUTE_ANALYSIS(validation.manifest)
         parameters_json = groovy.json.JsonOutput.toJson(params)
@@ -320,6 +338,7 @@ workflow {
             .mix(mock_quality_report_inputs)
             .mix(panel_overlay_report_inputs)
             .mix(target_species_report_inputs)
+            .mix(group_report_inputs)
             .mix(RUN_PROVENANCE.out.manifest)
             .mix(database_validation_summary)
             .collect()

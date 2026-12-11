@@ -24,8 +24,12 @@ METADATA_FIELDS = [
 
 ALIASES = {
     "sample_id": {"sample", "sample id", "sample name", "sampleid", "specimen", "specimen id", "name"},
-    "barcode": {"barcode", "barcode id", "ion barcode", "ioncode", "ion code", "index", "index id"},
-    "group": {"group", "cohort", "condition", "phenotype", "case control", "category", "arm", "treatment group"},
+    "barcode": {"barcode", "barcodes", "barcode id", "barcode no", "barcode number", "ion barcode", "ion barcodes",
+                "ioncode", "ion code", "index", "index id"},
+    "group": {"group", "groups", "cohort", "condition", "phenotype", "case control", "case or control", "category",
+              "arm", "treatment group", "study group", "study arm", "group name", "sample group", "patient group",
+              "patient category", "disease group", "clinical group", "subject group", "cohort group",
+              "classification", "clinical status", "infection status", "tb status", "study category"},
     "subject_id": {"subject", "subject id", "patient", "patient id", "participant", "participant id", "individual", "biological sample"},
     "timepoint": {"timepoint", "time point", "visit", "visit number", "sampling time", "collection time"},
     "control_type": {"control type", "control", "material type", "sample type"},
@@ -44,7 +48,9 @@ ALIASES = {
     "library_batch": {"library batch", "library preparation batch", "library prep batch"},
     "sequencing_run": {"sequencing run", "run", "run id", "chip", "chip id"},
     "notes": {"notes", "note", "comments", "comment"},
-    "marker_type": {"marker", "marker type", "assay", "pool", "panel", "library type", "analysis branch"},
+    # "Type" alone (values such as Targeted / 16S) names the library pool; "Sample type" stays control_type.
+    "marker_type": {"marker", "marker type", "assay", "assay type", "pool", "panel", "library type", "lib type",
+                    "sequencing type", "type", "analysis branch"},
 }
 
 COMBINED_PANEL_MODE = "combined_16s_target_panel"
@@ -158,25 +164,101 @@ def _header_score(rows: list[list[str]]) -> tuple[int, int]:
 
 
 def parse_table(path: Path) -> tuple[list[dict[str, str]], list[str], list[str]]:
+    parsed = _parse_table_full(path)
+    return parsed["rows"], parsed["recognized"], parsed["ignored"]
+
+
+def _parse_table_full(path: Path) -> dict[str, Any]:
+    """Parse a metadata sheet, keeping every column so any one can act as the study group.
+
+    Each returned row carries recognised fields under their canonical names and
+    the complete original row under ``_columns`` (original header -> value).
+    """
     rows = read_table(path)
     score, header_index = _header_score(rows)
     if score < 4:
         raise ValueError("Could not identify a Sample or Barcode column in the metadata sheet.")
     header = rows[header_index]
     mapped = [_canonical_header(cell) for cell in header]
+    # When two columns map to the same field (e.g. "Sample ID" and "Sample Name"),
+    # the first one is used and the later one is left unchanged, instead of the
+    # later column silently overwriting the identifier.
+    seen_fields: set[str] = set()
+    for index, field in enumerate(mapped):
+        if field in seen_fields:
+            mapped[index] = None
+        elif field:
+            seen_fields.add(field)
     recognized = [field for field in mapped if field]
-    parsed: list[dict[str, str]] = []
+    headers = [str(cell).strip() for cell in header]
+    parsed: list[dict[str, Any]] = []
     for values in rows[header_index + 1:]:
-        record: dict[str, str] = {}
+        record: dict[str, Any] = {}
         for index, field in enumerate(mapped):
             if field and index < len(values) and str(values[index]).strip():
                 record[field] = str(values[index]).strip()
         if record.get("sample_id") or record.get("barcode"):
+            record["_columns"] = {
+                name: str(values[index]).strip() if index < len(values) else ""
+                for index, name in enumerate(headers) if name
+            }
             parsed.append(record)
     if not parsed:
         raise ValueError("No metadata records were found below the detected header row.")
     ignored = [cell for cell, field in zip(header, mapped) if cell and not field]
-    return parsed, sorted(set(recognized)), ignored
+    field_headers = {field: headers[index] for index, field in enumerate(mapped) if field}
+    return {"rows": parsed, "recognized": sorted(set(recognized)), "ignored": ignored,
+            "headers": [name for name in headers if name], "field_headers": field_headers}
+
+
+# Columns that can never be a study group: identifiers, barcodes, numbers, dates and free text.
+NON_GROUP_FIELDS = {"sample_id", "barcode", "subject_id", "age", "bmi", "collection_date", "notes",
+                    "marker_type", "control_type", "sequencing_run", "storage_temperature"}
+
+
+def _looks_numeric(value: str) -> bool:
+    return bool(re.fullmatch(r"[-+]?\d+(?:[.,]\d+)?(?:\s*(?:pm|nm|ng/?ul|ng|ul|%|x|years?|yrs?))?", value.strip().lower()))
+
+
+def group_column_candidates(parsed: dict[str, Any]) -> list[dict[str, Any]]:
+    """Rank columns whose values look like study-group labels.
+
+    A usable group column has 2-12 distinct labels, most labels repeat, and the
+    values are words rather than numbers, dates or per-sample identifiers.
+    """
+    rows = parsed["rows"]
+    header_fields = {header: field for field, header in parsed["field_headers"].items()}
+    candidates = []
+    for header in parsed["headers"]:
+        field = header_fields.get(header)
+        if field in NON_GROUP_FIELDS:
+            continue
+        values = [re.sub(r"\s+", " ", str(row["_columns"].get(header, "")).strip()) for row in rows]
+        filled = [value for value in values if value]
+        if len(filled) < 2:
+            continue
+        labels: dict[str, str] = {}
+        members: dict[str, set[str]] = {}
+        for index, (row, value) in enumerate(zip(rows, values)):
+            if not value:
+                continue
+            label = labels.setdefault(value.lower(), value)
+            # Count biological samples, not library rows: combined-panel sheets list each sample once per pool.
+            sample = _label_parts(str(row.get("sample_id", "")), True)[1] if row.get("sample_id") else f"row-{index}"
+            members.setdefault(label, set()).add(normalized(sample))
+        counts = {label: len(samples) for label, samples in members.items()}
+        distinct = len(counts)
+        numeric = sum(_looks_numeric(value) for value in filled) / len(filled)
+        repeated = sum(count for count in counts.values() if count >= 2) / max(sum(counts.values()), 1)
+        if not 2 <= distinct <= 12 or numeric > 0.5 or repeated < 0.6:
+            continue
+        score = repeated + len(filled) / len(rows) + (2 if field == "group" else 0)
+        if field in {"disease_stage", "treatment_phase", "drug_sensitivity", "timepoint", "sex", "regimen"}:
+            score += 0.2
+        candidates.append({"column": header, "field": field or "", "groups": counts,
+                           "filled": len(filled), "rows": len(rows), "score": round(score, 3)})
+    candidates.sort(key=lambda item: item["score"], reverse=True)
+    return candidates
 
 
 def _label_parts(label: str, ion_mode: bool = False) -> tuple[str, str, str, bool, str]:
@@ -211,6 +293,27 @@ def barcode_from_path(path: str) -> str:
     return ""
 
 
+def sequencing_run_keys(item: dict[str, Any]) -> set[str]:
+    """Return normalized run identifiers for run-aware barcode matching.
+
+    IonCode values are reused across chips. Studio-generated metadata uses a
+    stable ``AIIMS_YYYYMMDD_CHIPNN`` identifier, which can be reconstructed
+    from the original FASTQ filename even before a samplesheet exists.
+    """
+    keys = {
+        normalized(item.get(field, ""))
+        for field in ("sequencing_run", "run_id")
+        if str(item.get(field, "")).strip()
+    }
+    name = Path(str(item.get("path", "")).replace("\\", "/")).name
+    date = re.search(r"(?i)^R_(20\d{2})_(\d{2})_(\d{2})", name)
+    chip = re.search(r"(?i)Chip[-_]?0*(\d+)", name)
+    if date and chip:
+        year, month, day = date.groups()
+        keys.add(normalized(f"AIIMS_{year}{month}{day}_CHIP{int(chip.group(1)):02d}"))
+    return {key for key in keys if key}
+
+
 def marker_value(value: str) -> str:
     key = normalized(value)
     if "target" in key or "species" in key:
@@ -231,10 +334,41 @@ def control_value(value: str) -> str:
     return "sample"
 
 
-def import_metadata(path: Path, sequence_files: list[dict[str, Any]], analysis_mode: str = "") -> dict[str, Any]:
+def _choose_group_column(parsed: dict[str, Any], requested: str) -> tuple[str, str, list[dict[str, Any]]]:
+    """Return (column header, source, candidates) for the study-group labels.
+
+    source is "selected" (user choice), "column" (a header recognised as group),
+    "detected" (best categorical column, no recognised header) or "" (none).
+    """
+    candidates = group_column_candidates(parsed)
+    headers = parsed["headers"]
+    if requested == "__none__":
+        return "", "none", candidates
+    if requested:
+        match = next((header for header in headers if normalized(header) == normalized(requested)), "")
+        if not match:
+            raise ValueError(f"The metadata sheet has no column named '{requested}'.")
+        return match, "selected", candidates
+    if parsed["field_headers"].get("group"):
+        return parsed["field_headers"]["group"], "column", candidates
+    if candidates:
+        return candidates[0]["column"], "detected", candidates
+    return "", "", candidates
+
+
+def import_metadata(path: Path, sequence_files: list[dict[str, Any]], analysis_mode: str = "",
+                    group_column: str = "") -> dict[str, Any]:
     analysis_mode = canonical_analysis_mode(analysis_mode)
-    source_rows, columns, ignored = parse_table(path)
+    parsed = _parse_table_full(path)
+    source_rows, columns, ignored = parsed["rows"], parsed["recognized"], parsed["ignored"]
+    chosen_column, group_source, group_candidates = _choose_group_column(parsed, group_column)
+    # One spelling per group: "healthy", "Healthy " and "HEALTHY" become the first spelling seen.
+    canonical_labels: dict[str, str] = {}
+    for source in source_rows:
+        raw = re.sub(r"\s+", " ", str(source["_columns"].get(chosen_column, "") if chosen_column else "").strip())
+        source["group"] = canonical_labels.setdefault(raw.lower(), raw) if raw else ""
     by_barcode: dict[str, list[int]] = {}
+    by_run_barcode: dict[tuple[str, str], list[int]] = {}
     by_sample: dict[str, list[int]] = {}
     updated = [dict(item) for item in sequence_files]
     for index, item in enumerate(updated):
@@ -242,6 +376,8 @@ def import_metadata(path: Path, sequence_files: list[dict[str, Any]], analysis_m
         barcode = _barcode(item.get("barcode")) or barcode_from_path(path_value)
         if barcode:
             by_barcode.setdefault(barcode, []).append(index)
+            for run_key in sequencing_run_keys(item):
+                by_run_barcode.setdefault((run_key, barcode), []).append(index)
         existing = normalized(item.get("sample_id"))
         if existing:
             by_sample.setdefault(existing, []).append(index)
@@ -258,7 +394,17 @@ def import_metadata(path: Path, sequence_files: list[dict[str, Any]], analysis_m
             label, analysis_mode == COMBINED_PANEL_MODE
         )
         barcode = _barcode(source.get("barcode"))
-        indexes = by_barcode.get(barcode, []) if barcode else by_sample.get(normalized(label), [])
+        source_run = normalized(source.get("sequencing_run", ""))
+        if barcode:
+            barcode_indexes = by_barcode.get(barcode, [])
+            indexes = by_run_barcode.get((source_run, barcode), []) if source_run else barcode_indexes
+            # Preserve compatibility with simple one-run sheets. A run label
+            # may be informal, but barcode-only matching is safe when exactly
+            # one selected sequence file has that barcode.
+            if source_run and not indexes and len(barcode_indexes) == 1:
+                indexes = barcode_indexes
+        else:
+            indexes = by_sample.get(normalized(label), [])
         if not indexes:
             unmatched_rows.append(label)
             continue
@@ -301,7 +447,25 @@ def import_metadata(path: Path, sequence_files: list[dict[str, Any]], analysis_m
         warnings.append(f"Assigned {inferred_pools} combined-panel libraries to Target Species (T) or 16S (S) from their sample labels.")
     if ignored:
         warnings.append("Unrecognized columns were left unchanged: " + ", ".join(ignored[:10]))
-    metadata = list(metadata_by_id.values())
+    # Keep each study group together, groups in the order they first appear in the sheet.
+    group_order: list[str] = []
+    for row in metadata_by_id.values():
+        if row.get("group") and row["group"] not in group_order:
+            group_order.append(row["group"])
+    rank = {group: index for index, group in enumerate(group_order)}
+    metadata = sorted(metadata_by_id.values(), key=lambda row: rank.get(row.get("group", ""), len(rank)))
+    group_sizes = {group: sum(row.get("group") == group and row.get("control_type", "sample") == "sample" for row in metadata)
+                   for group in group_order}
+    if group_source == "detected":
+        warnings.append(
+            f"No column is named Group, so '{chosen_column}' was used as the study group "
+            f"({', '.join(f'{name}: {count}' for name, count in group_sizes.items())}). Choose another column if this is wrong."
+        )
+    small = [f"{group} ({count})" for group, count in group_sizes.items() if count < 3]
+    if small and len(group_sizes) >= 2:
+        warnings.append("Groups with fewer than 3 biological samples are shown descriptively but excluded from group tests: " + ", ".join(small) + ".")
+    if len(group_sizes) == 1:
+        warnings.append(f"Every sample is in one group ('{group_order[0]}'); group comparisons need at least two groups.")
     field_counts = {
         field: sum(bool(str(row.get(field, "")).strip()) for row in metadata)
         for field in ("group", "subject_id", "timepoint", "control_type", "notes")
@@ -338,5 +502,12 @@ def import_metadata(path: Path, sequence_files: list[dict[str, Any]], analysis_m
         "columns": columns,
         "field_counts": field_counts,
         "ion_pairing": ion_pairing,
+        "group_column": chosen_column,
+        "group_source": group_source,
+        "group_order": group_order,
+        "group_sizes": group_sizes,
+        "group_candidates": [
+            {"column": item["column"], "groups": item["groups"]} for item in group_candidates
+        ],
         "warnings": warnings,
     }

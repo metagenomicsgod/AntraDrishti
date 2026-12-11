@@ -535,14 +535,168 @@ class AssayHelperTests(unittest.TestCase):
             )
             document = (tmp / "function.html").read_text(encoding="utf-8")
             self.assertEqual(result["samples"], 2)
-            self.assertIn("Dominant predicted pathways", document)
+            self.assertIn("Leading pathways", document)
+            self.assertIn("Pooled cohort (mean of all samples)", document)
             self.assertIn("Pathway pattern by sample", document)
+            self.assertIn("Below pathway mean", document)
             self.assertIn("Functional composition", document)
+            self.assertIn("Cohort mean", document)
             self.assertIn("Short-chain fatty acid biosynthesis", document)
-            self.assertIn("Predicted metabolites", document)
-            self.assertIn("Not generated from this 16S dataset", document)
+            self.assertIn("does not estimate metabolite concentrations", document)
             self.assertIn("renormalized within the displayed set", document)
             self.assertNotIn("Other pathways", document)
+
+    def test_function_viewer_separates_samples_without_prediction_and_reads_nsti(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            pathways = tmp / "metacyc_pathway_abundance.tsv"
+            pathways.write_text(
+                "pathway\tS1\tS2\tEMPTY\n"
+                "PWY-A\t10\t5\t0\n"
+                "PWY-B\t2\t8\t0\n"
+            )
+            (tmp / "weighted_nsti.tsv").write_text("sample\tweighted_NSTI\nS1\t0.04\nS2\t0.12\nEMPTY\t0.0\n")
+            result = function_view_render(
+                "PICRUSt2", "predicted", {"metacyc_pathway_abundance": pathways}, tmp / "function.html"
+            )
+            document = (tmp / "function.html").read_text(encoding="utf-8")
+            self.assertEqual(result["samples"], 3)
+            self.assertEqual(result["samples_with_prediction"], 2)
+            self.assertEqual(result["samples_without_prediction"], ["EMPTY"])
+            self.assertEqual(result["weighted_nsti_samples"], 2)
+            self.assertIn("1 of 3 samples have no functional prediction", document)
+            self.assertIn("missing data, not zero function", document)
+            self.assertIn("Prediction reliability by sample (weighted NSTI)", document)
+            self.assertNotIn('<option value="2">', document)
+
+    def test_target_function_viewer_never_uses_16s_prediction_wording(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            table = tmp / "target_metabolite.tsv"
+            table.write_text("feature\tS1\tS2\nButyrate\t3\t1\n")
+            function_view_render(
+                "Target Species reference-functional potential", "direct", {"target_metabolite": table}, tmp / "t.html"
+            )
+            document = (tmp / "t.html").read_text(encoding="utf-8")
+            self.assertIn("Detection-weighted reference functional potential", document)
+            self.assertIn("not measured gene", document)
+            self.assertNotIn("from 16S marker-gene profiles", document)
+
+    def test_preflight_samples_reads_and_flags_identity_pairing_depth_and_length(self):
+        import gzip as gzip_module
+        from gmp_preflight import assess, run, sample_library, taxon_class
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            long_file = tmp / "lib.fastq.gz"
+            with gzip_module.open(long_file, "wt") as handle:
+                for index in range(3000):
+                    handle.write(f"@r{index}\n{'ACGT' * 30}\n+\n{'I' * 120}\n")
+            sample = sample_library(long_file, reads=50, skip=2000)
+            self.assertEqual(len(sample["reads"]), 50)
+            self.assertFalse(sample["complete_scan"])
+            tiny = tmp / "tiny.fasta"
+            tiny.write_text(">a\n" + "A" * 100 + "\n>b\n" + "C" * 50 + "\n")
+            small = sample_library(tiny, reads=50, skip=2000)
+            self.assertEqual(small["total_reads"], 2)
+            self.assertEqual(len(small["reads"]), 1)
+            # No classifier: sampling, depth and length checks still run, identity is reported as unchecked.
+            result = run([{"library_id": "L1", "sample_id": "S1", "role": "16s", "path": str(tiny)}], None, 50, 1, tmp / "out.json")
+            self.assertFalse(result["identity_checked"])
+            self.assertIn("not checked", result["note"])
+            self.assertEqual(json.loads((tmp / "out.json").read_text())["state"], "complete")
+
+        self.assertEqual(taxon_class("d__Bacteria; p__Bacillota"), "bacteria")
+        self.assertEqual(taxon_class("d__Bacteria; p__Proteobacteria; c__Alpha; o__Rickettsiales; f__Mitochondria"), "organelle")
+        self.assertEqual(taxon_class("d__Eukaryota; p__Cnidaria"), "eukaryota")
+        self.assertEqual(taxon_class("Unassigned"), "unassigned")
+
+        def library(library_id, sample_id, role, length=150, total=None):
+            return {"library_id": library_id, "sample_id": sample_id, "role": role, "path": "",
+                    "sampled_reads": 300, "median_length": length, "total_reads": total}
+
+        def share(bacteria):
+            return {"bacteria": bacteria, "archaea": 0.0, "eukaryota": 0.0, "organelle": 0.0, "unassigned": 1 - bacteria}
+
+        libraries = [
+            library("A_T", "A", "target"), library("A_S", "A", "16s"),
+            library("B_T", "B", "target"), library("B_S", "B", "16s"),
+            library("C_T", "C", "target"), library("C_S", "C", "16s", length=60, total=400),
+        ]
+        fractions = {"A_T": share(0.02), "A_S": share(0.95), "B_T": share(0.97), "B_S": share(0.05),
+                     "C_T": share(0.01), "C_S": share(0.03)}
+        result = assess(libraries, fractions)
+        status = {item["library_id"]: item["status"] for item in result["libraries"]}
+        self.assertEqual(status["A_S"], "PASS")
+        self.assertEqual(status["A_T"], "PASS")
+        self.assertEqual(status["B_T"], "WARN")
+        self.assertEqual(status["B_S"], "FAIL")
+        notes = " ".join(next(item for item in result["libraries"] if item["library_id"] == "C_S")["notes"])
+        self.assertIn("only 400 reads", notes)
+        self.assertIn("far below", notes)
+        kinds = {finding["sample_id"]: finding["kind"] for finding in result["pair_findings"]}
+        self.assertEqual(kinds, {"B": "swapped_pair", "C": "no_16s_in_pair"})
+        self.assertEqual(result["status"], "FAIL")
+
+    def test_asv_orientation_prefers_assigned_calls_and_merges_reverse_duplicates(self):
+        from collections import OrderedDict
+        from gmp_orient_asvs import choose_orientation, feature_id, orient, reverse_complement, summarize
+        self.assertEqual(reverse_complement("AACGTN"), "NACGTT")
+        # An assigned reverse call beats a "confident" Unassigned forward call (its confidence is 1 - p).
+        self.assertEqual(choose_orientation(("Unassigned", 0.99), ("d__Bacteria; p__Bacillota", 0.8)), "reverse")
+        self.assertEqual(choose_orientation(("d__Bacteria", 0.9), ("d__Bacteria; p__Bacillota; c__Bacilli", 0.75)), "reverse")
+        self.assertEqual(choose_orientation(("d__Bacteria; p__Bacillota", 0.9), ("d__Bacteria; p__Bacillota", 0.8)), "forward")
+        self.assertEqual(choose_orientation(("Unassigned", 0.4), ("Unassigned", 0.9)), "forward")
+
+        forward_amplicon = "ACGTTGCAAGGCTTAACC"
+        sequences = OrderedDict([
+            ("fwd", forward_amplicon),
+            ("rev", reverse_complement(forward_amplicon)),  # the same amplicon read from the other strand
+            ("odd", "TTTTGGGGCCCCAAAA"),
+        ])
+        good = ("d__Bacteria; p__Bacillota; c__Bacilli", 0.9)
+        forward_calls = {"fwd": good, "rev": ("Unassigned", 0.95), "odd": ("Unassigned", 0.5)}
+        reverse_calls = {"fwd": ("Unassigned", 0.9), "rev": good, "odd": ("Unassigned", 0.6)}
+        groups, decisions = orient(sequences, forward_calls, reverse_calls)
+        merged_id = feature_id(forward_amplicon)
+        self.assertEqual(groups[merged_id]["members"], ["fwd", "rev"])
+        self.assertEqual(groups[merged_id]["sequence"], forward_amplicon)
+        self.assertEqual(len(groups), 2)
+        summary = summarize(decisions, groups, {"fwd": 60.0, "rev": 30.0, "odd": 10.0})
+        self.assertEqual(summary["input_features"], 3)
+        self.assertEqual(summary["output_features"], 2)
+        self.assertEqual(summary["features_merged_away"], 1)
+        self.assertEqual(summary["reverse_complemented_features"], 1)
+        self.assertAlmostEqual(summary["reverse_complemented_read_fraction"], 0.3)
+        self.assertAlmostEqual(summary["unassigned_in_both_orientations_read_fraction"], 0.1)
+
+    def test_combined_panel_workflow_uses_oriented_asvs_downstream(self):
+        workflow = (ROOT / "workflows" / "ion_ampliseq.nf").read_text(encoding="utf-8")
+        self.assertIn("QIIME2_ION_ORIENT_ASVS(", workflow)
+        self.assertIn("ION_SILVA_TAXONOMY(oriented_sequences", workflow)
+        self.assertIn("ION_TABLE_EXPORT(oriented_table)", workflow)
+        self.assertIn("ion_16s_sequences = oriented_sequences", workflow)
+        self.assertNotIn("ION_SILVA_TAXONOMY(QIIME2_ION_16S.out.sequences", workflow)
+        document = render_html({
+            "generated_at_utc": "2026-08-02T12:00:00+00:00", "file_count": 3,
+            "summaries": [
+                {"file": "validation_summary.json", "data": {"status": "PASS", "samples": 1, "libraries": 2}},
+                {"file": "run_provenance.json", "data": {"parameters": {"analysis_mode": "combined_16s_target_panel"}}},
+                {"file": "orientation_summary.json", "data": {
+                    "input_features": 100, "output_features": 75, "reverse_complemented_read_fraction": 0.46,
+                    "features_merged_away": 25, "unassigned_in_both_orientations_read_fraction": 0.06,
+                }},
+            ], "ion_assay": {},
+        })
+        self.assertIn("ASV orientation", document)
+        self.assertIn("orientation_decisions.tsv", document)
+
+    def test_short_sample_labels_drop_shared_affixes_only_when_unique(self):
+        from gmp_labels import short_sample_labels
+        labels = short_sample_labels(["AIIMS_20261103_CHIP01_BC0101-0102_16S", "AIIMS_20261103_CHIP01_BC0103-0104_16S"])
+        self.assertEqual(labels["AIIMS_20261103_CHIP01_BC0101-0102_16S"], "BC0101-0102")
+        self.assertEqual(short_sample_labels(["S1"]), {"S1": "S1"})
+        # Stripping would leave labels too short to be meaningful, so full IDs are kept.
+        self.assertEqual(short_sample_labels(["RUN_A", "RUN_B"]), {"RUN_A": "RUN_A", "RUN_B": "RUN_B"})
 
     def test_diversity_viewer_produces_descriptive_results_without_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -561,6 +715,9 @@ class AssayHelperTests(unittest.TestCase):
             self.assertIn("1.5&times;IQR", document)
             self.assertIn("'n = '+values.length", document)
             self.assertIn("Raincloud", document)
+            self.assertIn('data-alpha-view="sample"', document)
+            self.assertIn("function drawSampleBars", document)
+            self.assertEqual([row["label"] for row in data["alpha"]], ["S1", "S2", "S3"])
             self.assertIn("Distance boxes", document)
             self.assertIn("Clustered heatmap", document)
             self.assertEqual(data["group_display_mode"], "cohort")
@@ -601,7 +758,9 @@ class AssayHelperTests(unittest.TestCase):
             document = (tmp / "taxonomy.html").read_text()
             self.assertIn('data-rank="phylum"', document)
             self.assertIn('data-rank="species"', document)
-            self.assertIn("Relative abundance heatmap", document)
+            self.assertIn("taxa by sample", document)
+            self.assertIn("row z-score", document)
+            self.assertIn("Cohort mean", document)
             self.assertIn("Lactobacillus", document)
             data = taxonomy_aggregate(samples, features, load_taxonomy(taxonomy))
             summary = write_abundance_tables(samples, data, tmp / "abundance")
@@ -609,6 +768,20 @@ class AssayHelperTests(unittest.TestCase):
             abundance = (tmp / "abundance" / "taxonomy_rank_abundance.tsv").read_text()
             self.assertIn("read_count\trelative_abundance_percent", abundance)
             self.assertIn("Lactobacillus acidophilus", abundance)
+
+    def test_domain_composition_separates_bacteria_eukaryota_and_organelles(self):
+        from gmp_taxonomy_profile import domain_composition
+        features = {"A": [8, 0], "B": [2, 6], "C": [0, 4]}
+        taxonomy = {
+            "A": {"domain": "Bacteria", "phylum": "Bacillota"},
+            "B": {"domain": "Eukaryota", "phylum": "Cnidaria"},
+            "C": {"domain": "Bacteria", "phylum": "Cyanobacteria", "order": "Chloroplast"},
+        }
+        result = domain_composition(["S1", "S2"], features, taxonomy)
+        self.assertAlmostEqual(result["per_sample"]["S1"]["bacteria"], 0.8)
+        self.assertAlmostEqual(result["per_sample"]["S2"]["bacteria"], 0.0)
+        self.assertAlmostEqual(result["per_sample"]["S2"]["organelle"], 0.4)
+        self.assertAlmostEqual(result["pooled"]["eukaryota"], 0.4)
 
     def test_report_html_embeds_function_and_phylogeny_sections(self):
         report = {
@@ -673,7 +846,53 @@ class AssayHelperTests(unittest.TestCase):
         document = render_html(report)
         self.assertIn(">PARTIAL<", document)
         self.assertIn(">INCOMPLETE<", document)
-        self.assertIn("was enabled, but no completed output exists", document)
+        self.assertIn("PICRUSt2 was enabled, but no output was recorded", document)
+
+    def test_report_explains_unplaceable_picrust_and_failed_16s_identity(self):
+        report = {
+            "generated_at_utc": "2026-08-02T12:00:00+00:00", "file_count": 8,
+            "summaries": [
+                {"file": "validation_summary.json", "data": {"status": "PASS", "samples": 2, "libraries": 4}},
+                {"file": "run_provenance.json", "data": {"parameters": {
+                    "analysis_mode": "ion_ampliseq_microbiome_health", "read_type": "short", "run_picrust2": True,
+                }}},
+                {"file": "picrust2.functional_summary.json", "data": {
+                    "method": "PICRUSt2", "evidence": "predicted", "source_branch": "ion_16s_s_pool", "tables": {},
+                    "status": "NOT_AVAILABLE", "warnings": ["no ASV met the reference-alignment threshold"],
+                }},
+                {"file": "taxonomy_abundance_summary.json", "data": {"domain_composition": {
+                    "pooled": {"bacteria": 0.05, "eukaryota": 0.35, "unassigned": 0.59, "organelle": 0.01},
+                    "per_sample": {"S1": {"bacteria": 0.02}, "S2": {"bacteria": 0.08}},
+                }}},
+            ], "ion_assay": {},
+        }
+        document = render_html(report)
+        self.assertIn(">PARTIAL<", document)
+        self.assertIn(">NOT AVAILABLE<", document)
+        self.assertIn("Resuming the run will give the same result", document)
+        self.assertIn("16S identity check failed", document)
+        self.assertNotIn("probably interrupted", document)
+
+    def test_report_explains_picrust_stopped_by_memory_cap(self):
+        reason = ("PICRUSt2 was stopped because it needed more than the 18.5 GB memory limit set to protect the computer. "
+                  "Taxonomy, diversity and Target Species results are unaffected.")
+        document = render_html({
+            "generated_at_utc": "2026-08-02T12:00:00+00:00", "file_count": 3,
+            "summaries": [
+                {"file": "validation_summary.json", "data": {"status": "PASS", "samples": 2, "libraries": 4}},
+                {"file": "run_provenance.json", "data": {"parameters": {
+                    "analysis_mode": "ion_ampliseq_microbiome_health", "read_type": "short", "run_picrust2": True,
+                }}},
+                {"file": "picrust2.functional_summary.json", "data": {
+                    "method": "PICRUSt2", "evidence": "predicted", "source_branch": "ion_16s_s_pool", "tables": {},
+                    "status": "NOT_AVAILABLE", "warnings": [reason],
+                }},
+            ], "ion_assay": {},
+        })
+        self.assertIn(">STOPPED: MEMORY<", document)
+        self.assertIn("18.5 GB memory limit", document)
+        self.assertIn("not a property of the samples", document)
+        self.assertNotIn("ran to completion", document)
 
     def test_metadata_expands_sample_to_library_identifier(self):
         with tempfile.TemporaryDirectory() as tmp:

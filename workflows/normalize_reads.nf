@@ -12,7 +12,12 @@ workflow NORMALIZE_READS {
 
     bam_files = input_type.bam.map { meta, files -> tuple(meta, files[0]) }
     BAM_TO_FASTQ(bam_files)
-    normalized = input_type.fastq.mix(BAM_TO_FASTQ.out.reads)
+    // A single-end BAM converts to one FASTQ, which Nextflow emits as a bare path.
+    // Downstream steps expect a list of read files (as for FASTQ input), and
+    // iterating a bare path walks its folder names instead, so always wrap it.
+    converted = BAM_TO_FASTQ.out.reads
+        .map { meta, reads -> tuple(meta, reads instanceof List ? reads : [reads]) }
+    normalized = input_type.fastq.mix(converted)
 
     emit:
     libraries = normalized

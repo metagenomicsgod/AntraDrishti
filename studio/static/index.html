@@ -81,6 +81,7 @@
 
     <section id="view-new-analysis" class="view">
       <div class="page-heading"><div><p class="eyebrow">GUIDED SETUP</p><h1>New analysis</h1><p>The form generates the samplesheet, metadata table and Nextflow parameters automatically.</p></div><div class="step-indicator"><span class="active">1</span><i></i><span>2</span><i></i><span>3</span></div></div>
+      <div class="draft-bar"><p id="draft-status" class="draft-status" hidden></p><span class="draft-note">Your setup is saved in this browser and comes back after a refresh.</span><button type="button" id="clear-draft" class="secondary">Clear form</button></div>
       <form id="analysis-form" novalidate>
         <section class="panel form-section">
           <div class="number">01</div><div class="form-content">
@@ -119,11 +120,19 @@ SRR33285921</textarea>
                 <div><span></span></div><p>Preparing download…</p><pre></pre>
               </div>
             </details>
-            <p class="source-divider"><span>or select local files</span></p>
+            <p class="source-divider"><span>or use a local folder in place (fastest)</span></p>
+            <div class="folder-scan">
+              <input id="sequence-folder" type="text" placeholder="C:\Sequencing\AIIMS_Nov_2026\Chip01" aria-label="Folder containing sequence files">
+              <button type="button" id="scan-folder" class="primary">Add files from folder</button>
+            </div>
+            <p class="helper">Paste the folder path from File Explorer's address bar. Files are read where they are; nothing is copied. Subfolders are included. Repeat for each chip.</p>
+            <div id="folder-scan-summary" class="detected empty" hidden></div>
+            <p class="source-divider"><span>or copy selected files into the workspace (slow for large runs)</span></p>
             <div class="file-picker">
               <input id="sequence-file-picker" type="file" multiple accept=".fastq,.fq,.fasta,.fa,.bam,.gz" hidden>
               <label for="sequence-file-picker" class="secondary link-button">Choose sequence files</label>
               <button type="button" id="upload-selected" class="primary" disabled>Copy selected files</button>
+              <button type="button" id="cancel-upload" class="secondary danger" hidden>Cancel copy</button>
               <span id="selected-file-summary">No files selected</span>
             </div>
             <div id="upload-progress" class="upload-progress" hidden><div><span></span></div><p></p></div>
@@ -145,6 +154,12 @@ SRR33285921</textarea>
                 <div class="file-picker"><input id="metadata-file-picker" type="file" accept=".xlsx,.xls,.csv,.tsv,.txt" hidden><label for="metadata-file-picker" class="secondary link-button">Choose metadata sheet</label><span id="metadata-file-summary">No metadata sheet selected</span></div>
                 <details><summary>Or paste metadata from Excel</summary><textarea id="metadata-paste" rows="5" placeholder="Sample&#9;Barcode&#9;Group&#10;2 (T)&#9;103&#9;Treated&#10;2 (S)&#9;104&#9;Control"></textarea><button type="button" id="import-pasted-metadata" class="secondary">Import pasted table</button></details>
                 <div id="metadata-import-summary" class="detected empty">Import a table after selecting sequence files.</div>
+                <div id="group-column-box" class="group-column-box" hidden>
+                  <label for="group-column-select">Study group column</label>
+                  <select id="group-column-select" aria-describedby="group-column-help"></select>
+                  <div id="group-sizes" class="group-sizes"></div>
+                  <p id="group-column-help" class="helper">Every sheet column whose values look like group labels is offered here. Samples of the same group are kept together in the table below and in every report view.</p>
+                </div>
               </div>
               <div class="table-wrap"><table id="metadata-table"><thead><tr><th>Biological sample</th><th>Matched assay libraries</th><th>Comparison group</th><th>Subject</th><th>Timepoint</th><th>Control type</th><th>Notes</th></tr></thead><tbody><tr><td colspan="7" class="empty-cell">Detect sequence files first.</td></tr></tbody></table></div>
             </div>
@@ -202,7 +217,7 @@ SRR33285921</textarea>
             <details><summary>Diversity visualization</summary>
               <p class="helper">These set the first view in the report. Every compatible view remains available interactively and can be downloaded as SVG, PNG, JPEG, TIFF or PDF.</p>
               <div class="form-grid details-grid">
-                <label>Default alpha-diversity graph<select name="diversity_alpha_view"><option value="box" selected>Box plot + individual points</option><option value="raincloud">Raincloud (density + box + points)</option><option value="points">Individual sample points</option></select></label>
+                <label>Default alpha-diversity graph<select name="diversity_alpha_view"><option value="sample">Per sample (labelled, sorted)</option><option value="box" selected>Box plot + individual points</option><option value="raincloud">Raincloud (density + box + points)</option><option value="points">Individual sample points</option></select></label>
                 <label>Default beta-diversity graph<select name="diversity_beta_view"><option value="pcoa" selected>PCoA ordination</option><option value="distance">Within-group distance box plots</option><option value="heatmap">Clustered sample-distance heatmap</option></select></label>
               </div>
               <div class="detected"><b>Automatic validity safeguard:</b> if comparison groups have no replication, AntraDrishti shows one descriptive cohort boxplot instead of misleading one-point group boxes. Add at least two samples per group for group distributions and at least three per group for inferential statistics.</div>
@@ -212,6 +227,15 @@ SRR33285921</textarea>
         </section>
 
         <section id="validation-box" class="validation-box" hidden></section>
+        <section class="panel preflight-panel">
+          <div class="preflight-head">
+            <div><h2>Pre-run data check</h2>
+            <p class="helper">Classifies a sample of 300 reads per library with SILVA and checks read depth, read length and Target/16S pairing, so data problems show up in about a minute instead of after the full analysis. It runs automatically when you start an analysis. It screens read samples only and does not replace the analysis.</p></div>
+            <button type="button" id="run-preflight" class="secondary">Check data now</button>
+          </div>
+          <div id="preflight-progress" class="upload-progress" hidden><div><span></span></div><p></p></div>
+          <div id="preflight-result" hidden></div>
+        </section>
         <div class="form-actions"><button type="button" id="validate-analysis" class="secondary large">Validate configuration</button><button type="submit" class="primary large">Start analysis</button></div>
       </form>
     </section>
