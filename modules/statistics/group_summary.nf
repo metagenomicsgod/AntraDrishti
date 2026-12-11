@@ -9,7 +9,7 @@ process STUDY_GROUP_SUMMARY {
 
     output:
     path 'group_summary/group_summary.json', emit: summary
-    path 'group_summary/group_summary.html', emit: html
+    path 'group_summary/*.html', emit: html
     path 'group_summary/*.tsv', emit: tables
 
     script:

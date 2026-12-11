@@ -34,6 +34,43 @@ completely confounded with extraction batch, library batch, or sequencing run.
 These tests are an exploratory dependency-light layer, not a replacement for a
 pre-registered ANCOM-BC2/MaAsLin2 model with study-specific covariates.
 
+## Study-group results
+
+When metadata is supplied, `STUDY_GROUP_SUMMARY` (`bin/gmp_group_summary.py`)
+summarises every analysis by study group and publishes
+`statistics/group_summary/`. The report shows each part at the end of its own
+tab:
+
+| Report tab | Group section | Page |
+|---|---|---|
+| 16S community | Mean genus/phylum composition per group, per-sample composition ordered by group, rarefied alpha diversity (observed ASVs, Shannon), genera with the largest between-group gaps | `group_16s.html` |
+| Target Species | Libraries with reads / assessable libraries per group, mean within-library abundance, grouped heatmap | `group_target.html` |
+| Functional profile | Group means of PICRUSt2 KO/EC/MetaCyc (predicted) and Target reference potential (detection-weighted, not measured) | `group_function.html` |
+
+`group_summary.html` combines all three. TSV tables (`group_16s_genus.tsv`,
+`group_target_species.tsv`, `group_function_*.tsv`, `sample_groups.tsv`) hold the
+same numbers.
+
+Rules:
+
+- Groups come from `statistics_group_column` (default `group`). Display order
+  follows the metadata sheet unless `statistics_group_order` lists them
+  (comma-separated). Samples of one group are always shown together.
+- 16S libraries below `group_summary_min_16s_reads` (default 1,000) are left out of
+  16S and PICRUSt2 group summaries. Target libraries below
+  `group_summary_min_target_reads` panel reads (default 1,000) are left out of
+  detection denominators, so absence is never called where depth failed.
+- Control samples and samples without a group label are excluded.
+- These summaries are descriptive. "Largest differences" ranks the ratio of the
+  highest to the lowest group mean to guide review; it is not a test. Confirm
+  differences with ANCOM-BC2 or another compositional method.
+
+In Studio, metadata import recognises common group headers (Group, Study group,
+Cohort, Condition, Clinical status, Patient group and others). When no header
+matches, the column whose values look most like group labels is used and
+reported. The **Study group column** picker can switch to any other candidate
+column (for example sex or disease stage) or clear the grouping.
+
 ## Executable ANCOM-BC2
 
 Set `run_ancombc2: true` to run the separately provisioned ANCOMBC 2.12.0
