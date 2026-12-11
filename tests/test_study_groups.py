@@ -57,7 +57,15 @@ class GroupSummaryTest(unittest.TestCase):
             output = Path(tmp) / "out"
             summary = groups_module.run(root, metadata, output, "group", None, 1000, 1000, 17)
             html = (output / "group_summary.html").read_text(encoding="utf-8")
+            function_page = (output / "group_function.html").read_text(encoding="utf-8")
+            sixteen_page = (output / "group_16s.html").read_text(encoding="utf-8")
             genus_table = (output / "group_16s_genus.tsv").read_text(encoding="utf-8")
+        # One page per analysis, embedded in that analysis's report tab.
+        self.assertEqual(summary["pages"], {"sixteen_s": "group_16s.html", "target_species": "group_target.html",
+                                            "functions": "group_function.html"})
+        self.assertIn("16S community by group", sixteen_page)
+        self.assertNotIn("Target Species by group", sixteen_page)
+        self.assertIn("Predicted functional potential (PICRUSt2, from 16S)", function_page)
         self.assertEqual([g["name"] for g in summary["groups"]], ["Treated", "Control"])
         self.assertEqual(summary["sample_order"], ["S4", "S5", "S1", "S2", "S3"])
         self.assertEqual(summary["sections"]["sixteen_s"]["excluded_low_depth"], ["S3_16S"])

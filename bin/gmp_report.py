@@ -820,37 +820,43 @@ def _apply_group_order(report: dict, groups: dict) -> None:
     ion["group_colors"] = {group.get("name"): group.get("color", "#888888") for group in groups.get("groups", [])}
 
 
-def _groups_panel(groups: dict) -> str:
-    if not groups:
+GROUP_BLOCK_NOTES = {
+    "sixteen_s": "Group means of genus and phylum abundance, per-sample composition ordered by group, rarefied alpha diversity and the genera that differ most between groups.",
+    "target_species": "Per-group detection (libraries with reads / assessable libraries) and mean within-library abundance, with a heatmap ordered by group.",
+    "functions": "Per-group means of predicted (PICRUSt2) and reference-inferred functions. These are not measured gene, pathway or metabolite abundance.",
+}
+
+
+def _group_block(groups: dict, key: str, title: str) -> str:
+    """Study-group results for one analysis, embedded in that analysis's tab."""
+    page = (groups.get("pages") or {}).get(key) if groups else None
+    if not page:
         return ""
-    cards = "".join(
-        f'<div class="command-item"><span><i class="group-dot" style="background:{html.escape(str(group.get("color", "#888")), quote=True)}"></i>{_esc(group.get("name"))}</span><strong>{_fmt(group.get("samples"))} samples</strong></div>'
+    chips = "".join(
+        f'<span class="group-chip"><i class="group-dot" style="background:{html.escape(str(group.get("color", "#888")), quote=True)}"></i>{_esc(group.get("name"))} <b>{_fmt(group.get("samples"))}</b></span>'
         for group in groups.get("groups", [])
     )
     sections = groups.get("sections") or {}
-    s16 = sections.get("sixteen_s") or {}
-    target = sections.get("target_species") or {}
-    notes = []
-    if s16.get("excluded_low_depth"):
-        notes.append(f"16S libraries below {int(_number(s16.get('min_reads'))):,} reads are left out of group summaries: "
-                     + ", ".join(_clean_library_sample(str(value)) for value in s16["excluded_low_depth"]) + ".")
-    if target.get("not_assessable"):
-        notes.append(f"Target Species libraries below {int(_number(target.get('min_panel_reads'))):,} panel reads are not counted in detection denominators: "
-                     + ", ".join(_clean_library_sample(str(value)) for value in target["not_assessable"]) + ".")
-    note_html = "".join(f"<li>{_esc(line)}</li>" for line in notes)
-    return f'''<section class="suite-panel" id="view-groups" data-panel="groups" aria-labelledby="groups-title">
-    <div class="view-heading"><span class="section-kicker">Metadata-driven comparison</span><h2 id="groups-title">Study group results</h2><p>16S community, Target Species and functional profiles summarised per study group from the <code>{_esc(groups.get('group_column'))}</code> metadata column. Samples of the same group are shown together throughout.</p></div>
-    <div class="command-strip">{cards}</div>
-    {('<div class="alert warning"><strong>Depth exclusions</strong><ul>' + note_html + '</ul></div>') if note_html else ''}
-    <div class="evidence-note"><strong>Descriptive, not inferential</strong><span>Group means, prevalence and between-group gaps guide review. Formal tests are in the Diversity and Differential abundance views. Predicted (PICRUSt2) and reference-inferred functions are not measured. No result here is a diagnosis or an individual risk estimate.</span></div>
-    <iframe class="group-view" title="Study group results" src="statistics/group_summary/group_summary.html" loading="lazy"></iframe>
-    <p><a class="text-link" href="statistics/group_summary/group_summary.html">Open study group results in a full page &rarr;</a> &middot; <a class="text-link" href="statistics/group_summary/sample_groups.tsv">Sample-to-group table</a></p></section>'''
+    note = ""
+    if key in {"sixteen_s", "functions"} and (sections.get("sixteen_s") or {}).get("excluded_low_depth"):
+        s16 = sections["sixteen_s"]
+        note = (f"16S libraries below {int(_number(s16.get('min_reads'))):,} reads are left out: "
+                + ", ".join(_clean_library_sample(str(value)) for value in s16["excluded_low_depth"]) + ".")
+    if key == "target_species" and (sections.get("target_species") or {}).get("not_assessable"):
+        target = sections["target_species"]
+        note = (f"Libraries below {int(_number(target.get('min_panel_reads'))):,} panel reads are not counted, so absence is never called there: "
+                + ", ".join(_clean_library_sample(str(value)) for value in target["not_assessable"]) + ".")
+    src = html.escape(f"statistics/group_summary/{page}", quote=True)
+    anchor = f"group-{key.replace('_', '-')}"
+    return f'''<section class="group-block" aria-labelledby="{anchor}"><div class="section-heading"><div><span class="section-kicker">Study groups &middot; {_esc(groups.get('group_column'))} column</span><h2 id="{anchor}">{_esc(title)}</h2></div><a class="text-link" href="{src}">Open in a full page &rarr;</a></div>
+    <div class="group-chips">{chips}</div>
+    <div class="evidence-note"><strong>Descriptive, not inferential</strong><span>{_esc(GROUP_BLOCK_NOTES.get(key, ''))} Formal tests are in the Diversity and Differential abundance views.{(' ' + _esc(note)) if note else ''}</span></div>
+    <iframe class="group-view" title="{_esc(title)}" src="{src}" loading="lazy"></iframe></section>'''
 
 
 def render_html(report: dict) -> str:
     study_groups = _study_groups(report)
     _apply_group_order(report, study_groups)
-    groups_panel = _groups_panel(study_groups)
     validation = (_lookup(report, "validation_summary") or [{"data": {}}])[0]["data"]
     routing = (_lookup(report, "routing_summary") or [{"data": {}}])[0]["data"]
     provenance = (_lookup(report, "run_provenance") or [{"data": {}}])[0]["data"]
@@ -1089,8 +1095,6 @@ def render_html(report: dict) -> str:
     if mode == COMBINED_PANEL_MODE:
         nav_items.append(("targets", "Target Species"))
         nav_items.append(("paired", "Paired evidence"))
-    if study_groups:
-        nav_items.append(("groups", "Study groups"))
     nav_items.append(("diversity", "Diversity"))
     if ancom_result_items:
         nav_items.append(("differential", "Differential abundance"))
@@ -1151,7 +1155,7 @@ def render_html(report: dict) -> str:
         target_panel = f'''<section class="suite-panel" id="view-targets" data-panel="targets" aria-labelledby="targets-title">
         <div class="view-heading"><span class="section-kicker">{_esc(target_kicker)}</span><h2 id="targets-title">{_esc(target_heading)}</h2><p>{_esc(target_description)}</p></div>
         {target_notice}
-        {(_ion_target_evidence(report, target_mapping_items, target_reference_items) if not fallback_target_screen else f'<div class="metrics">{_metric("Advertised panel", "73 targets", "72 public Table 1 labels verified")}{_metric("Evidence", count_label)}</div><article class="panel"><p>Counts and normalized values are derived from the 16S S-pool feature table.</p></article>')}</section>'''
+        {(_ion_target_evidence(report, target_mapping_items, target_reference_items) if not fallback_target_screen else f'<div class="metrics">{_metric("Advertised panel", "73 targets", "72 public Table 1 labels verified")}{_metric("Evidence", count_label)}</div><article class="panel"><p>Counts and normalized values are derived from the 16S S-pool feature table.</p></article>')}{_group_block(study_groups, "target_species", "Target Species by study group") if not fallback_target_screen else ''}</section>'''
         paired_panel = f'''<section class="suite-panel" id="view-paired" data-panel="paired" aria-labelledby="paired-title"><div class="view-heading"><span class="section-kicker">Dual-pool integration</span><h2 id="paired-title">Paired 16S and Target Species evidence</h2><p>Each biological sample is shown across both assay branches without combining incompatible abundance scales.</p></div>{_ion_paired_evidence(report)}</section>'''
     panel_overlay_html = ""
     if panel_overlay_items:
@@ -1194,7 +1198,7 @@ def render_html(report: dict) -> str:
         <div class="evidence-note"><strong>Interpretation boundary</strong><span>AntraDrishti joins the two branches by biological sample, but does not treat target-mapping counts as 16S relative abundance or as vendor-calibrated clinical calls.</span></div></section>'''
     functional_panel = ""
     if functional_tables or mode == COMBINED_PANEL_MODE:
-        functional_panel = f'''<section class="suite-panel" id="view-function" data-panel="function" aria-labelledby="function-title"><div class="view-heading"><span class="section-kicker">Functional evidence</span><h2 id="function-title">{_esc(function_heading)}</h2><p>Marker-gene predictions and target-organism reference potential are kept visually and scientifically distinct.</p></div>{''.join(functional_sections)}{functional_visual}
+        functional_panel = f'''<section class="suite-panel" id="view-function" data-panel="function" aria-labelledby="function-title"><div class="view-heading"><span class="section-kicker">Functional evidence</span><h2 id="function-title">{_esc(function_heading)}</h2><p>Marker-gene predictions and target-organism reference potential are kept visually and scientifically distinct.</p></div>{''.join(functional_sections)}{functional_visual}{_group_block(study_groups, "functions", "Functional profile by study group")}
         <p class="note"><strong>Evidence matters:</strong> PICRUSt2 estimates S-pool pathway potential from marker-gene placement and copy-number models. The T-pool module estimates detection-weighted potential from versioned organism references. Neither measures gene expression, pathway activity or metabolite concentration.</p></section>'''
 
     return f"""<!doctype html>
@@ -1229,7 +1233,9 @@ section{{margin:2.25rem 0}}h2{{color:var(--brand2);font:600 1.58rem/1.2 Georgia,
 table{{border-collapse:separate;border-spacing:0;width:100%;background:white}}th,td{{padding:.78rem .9rem;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;overflow-wrap:anywhere}}th{{color:var(--muted);font-weight:700}}thead th{{position:sticky;top:0;z-index:1;background:#e9eef4;color:var(--brand2)}}tbody tr:nth-child(even) td{{background:#fbfcfd}}tbody tr:hover td{{background:#f3f8f7}}
 .table-wrap{{border:1px solid var(--line);border-radius:15px;overflow:auto;background:white;box-shadow:0 6px 20px #151b4207}}.output-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.8rem}}.output-card{{position:relative;padding:1.05rem 1.1rem;text-decoration:none;color:var(--brand2);transition:.16s;overflow:hidden}}.output-card:after{{content:"";position:absolute;inset:auto 0 0;height:3px;background:linear-gradient(90deg,var(--brand),var(--saffron))}}.output-card:hover{{border-color:#9bcfc9;transform:translateY(-2px);box-shadow:0 12px 28px #151b4215}}.output-card span{{display:block;color:var(--muted);font-size:.85rem;margin-top:.25rem}}
 iframe{{display:block;width:100%;border:1px solid var(--line);border-radius:12px;background:white;box-shadow:0 8px 26px #151b420b}}iframe.tree-view{{height:1180px}}iframe.taxonomy-view{{height:1120px}}iframe.function-view{{height:1550px}}.target-heatmap thead th[colspan]{{writing-mode:horizontal-tb;transform:none;height:auto;text-align:center;position:static}}
-iframe.group-view{{width:100%;height:1600px;border:1px solid #dfe6e3;border-radius:8px;background:white}}.group-dot{{display:inline-block;width:.65rem;height:.65rem;border-radius:50%;margin-right:.35rem;vertical-align:0}}
+iframe.group-view{{width:100%;height:1400px;border:1px solid #dfe6e3;border-radius:8px;background:white}}
+.group-block{{margin-top:2rem;padding-top:1.4rem;border-top:2px solid #dfe6e3}}.group-chips{{display:flex;flex-wrap:wrap;gap:.5rem;margin:.2rem 0 .8rem}}
+.group-chip{{display:inline-flex;align-items:center;gap:.25rem;padding:.25rem .7rem;border:1px solid #dfe6e3;border-radius:999px;background:white;font-size:.88rem}}.group-dot{{display:inline-block;width:.65rem;height:.65rem;border-radius:50%;margin-right:.35rem;vertical-align:0}}
 iframe.diversity-view,iframe.target-diversity-view{{height:1180px}}iframe.ancombc2-view{{height:1050px}}
 details{{background:white;border:1px solid var(--line);border-radius:13px;padding:1rem 1.1rem}}summary{{cursor:pointer;font-weight:700;color:var(--brand2)}}details table{{margin-top:.8rem}}.note{{color:var(--muted);font-size:.9rem}}footer{{max-width:1440px;margin:auto;padding:1.35rem 2rem 2rem;color:#cbd2e8;background:linear-gradient(90deg,var(--nav),#1b3d49);border-top:3px solid var(--saffron)}}footer strong{{color:#fff}}a{{color:#117b74}}
 @media(max-width:900px){{.hero-inner{{grid-template-columns:1fr;padding-right:1.4rem}}.hero-art{{inset:12% -20% -10% 36%;opacity:.28}}.suite-layout{{display:block;border:0}}.suite-nav{{position:sticky;top:47px;z-index:24;min-height:0;max-height:none;display:flex;gap:.35rem;overflow-x:auto;padding:.65rem .8rem;border-right:0;border-bottom:1px solid #ffffff1f;scrollbar-width:none;scroll-snap-type:x proximity}}.suite-nav::-webkit-scrollbar{{display:none}}.suite-nav-title,.suite-nav-meta{{display:none}}.suite-nav-button{{width:auto;min-width:max-content;display:flex;padding:.62rem .72rem;scroll-snap-align:start}}main.suite-main{{padding:1.65rem 1.35rem 3rem}}.command-strip{{grid-template-columns:repeat(2,minmax(0,1fr))}}.branch-grid{{grid-template-columns:1fr}}.target-bar-row{{grid-template-columns:minmax(150px,1fr) minmax(120px,1.5fr) 80px}}}}
@@ -1257,10 +1263,9 @@ details{{background:white;border:1px solid var(--line);border-radius:13px;paddin
 <section class="suite-panel" id="view-quality" data-panel="quality" aria-labelledby="quality-title"><div class="view-heading"><span class="section-kicker">Sequencing and controls</span><h2 id="quality-title">Quality control</h2><p>Input validation, read-level evidence and positive- and negative-control status.</p></div>{fastq_qc_html}{mock_quality_html}
 <section aria-labelledby="contamination"><h2 id="contamination">Contamination controls</h2><div class="table-wrap"><table><thead><tr><th>Assay</th><th>Negative controls</th><th>Biological samples</th><th>Flagged features</th><th>Removal enabled</th></tr></thead><tbody>{contamination_html}</tbody></table></div></section></section>
 
-    <section class="suite-panel" id="view-taxonomy" data-panel="taxonomy" aria-labelledby="taxonomy-title"><div class="view-heading"><span class="section-kicker">Organism identification</span><h2 id="taxonomy-title">Taxonomic profile</h2><p>Explore organism abundance and lineage from domain through species, with assay-appropriate evidence.</p></div>{taxonomy_body}</section>
+    <section class="suite-panel" id="view-taxonomy" data-panel="taxonomy" aria-labelledby="taxonomy-title"><div class="view-heading"><span class="section-kicker">Organism identification</span><h2 id="taxonomy-title">Taxonomic profile</h2><p>Explore organism abundance and lineage from domain through species, with assay-appropriate evidence.</p></div>{taxonomy_body}{_group_block(study_groups, "sixteen_s", "16S community by study group")}</section>
     {target_panel}
     {paired_panel}
-    {groups_panel}
 <section class="suite-panel" id="view-diversity" data-panel="diversity" aria-labelledby="diversity-title"><div class="view-heading"><span class="section-kicker">Within- and between-sample ecology</span><h2 id="diversity-title">Alpha and beta diversity</h2><p>Richness, evenness and community separation are shown only at the statistical strength supported by the metadata and cohort size.</p></div>{diversity_gate}{diversity_visual}{''.join(stats_sections)}
 <p class="note">Available interactive views include Observed features, Shannon, Simpson and Pielou as box+jitter, raincloud or point plots; Bray-Curtis and Jaccard as PCoA, within-group distance boxplots or clustered sample-distance heatmaps. Tree-aware Faith PD and UniFrac are reported only when a valid phylogenetic core-diversity result exists. Inferential labels require valid groups, adequate replication, dispersion review and multiple-testing control.</p></section>
 {differential_panel}
@@ -1276,6 +1281,7 @@ details{{background:white;border:1px solid var(--line);border-radius:13px;paddin
 (()=>{{const buttons=[...document.querySelectorAll('[data-view]')],panels=[...document.querySelectorAll('[data-panel]')];
 const activate=id=>{{if(!panels.some(panel=>panel.dataset.panel===id))id='overview';panels.forEach(panel=>panel.classList.toggle('is-active',panel.dataset.panel===id));buttons.forEach(button=>{{const active=button.dataset.view===id;button.classList.toggle('is-active',active);button.setAttribute('aria-selected',String(active));}});}};
 buttons.forEach(button=>button.addEventListener('click',()=>{{activate(button.dataset.view);history.replaceState(null,'','#'+button.dataset.view);document.getElementById('suite-main').scrollIntoView({{behavior:'smooth',block:'start'}});}}));window.addEventListener('hashchange',()=>activate(location.hash.slice(1)));activate(location.hash.slice(1)||'overview');}})();
+document.querySelectorAll('iframe.group-view').forEach(frame=>frame.addEventListener('load',()=>{{try{{const height=frame.contentDocument.documentElement.scrollHeight;if(height>200)frame.style.height=(height+24)+'px';}}catch(error){{}}}}));
 (()=>{{const sample=document.getElementById('target-context-sample'),query=document.getElementById('target-context-filter'),detected=document.getElementById('target-context-detected'),rows=[...document.querySelectorAll('#target-context-table tbody tr')];if(!sample||!query||!detected)return;const filter=()=>{{const term=query.value.trim().toLowerCase();rows.forEach(row=>{{const matchesText=!term||row.textContent.toLowerCase().includes(term),matchesDetection=!detected.checked||row.dataset.detected==='true';row.classList.toggle('context-hidden',!(matchesText&&matchesDetection));}});}};const abundanceLabel=value=>{{const pct=Number(value||0)*100;if(!pct)return'0%';if(pct<.01)return'<0.01%';return pct.toFixed(2)+'%';}};const updateSample=()=>{{const selected=sample.value;rows.forEach(row=>{{const badge=row.querySelector('.context-badge'),summary=row.querySelector('.context-evidence-summary');let supported=false;if(selected==='__all__'){{supported=row.dataset.cohortDetected==='true';summary.textContent=row.dataset.cohortSummary||'';}}else{{let reads={{}},abundance={{}};try{{reads=JSON.parse(row.dataset.sampleReads||'{{}}');abundance=JSON.parse(row.dataset.sampleAbundance||'{{}}');}}catch(error){{}}const count=Number(reads[selected]||0),relative=Number(abundance[selected]||0);supported=count>0;summary.textContent=count.toLocaleString()+' reads · '+abundanceLabel(relative)+' normalized';}}row.dataset.detected=String(supported);if(badge){{badge.classList.toggle('pass',supported);badge.classList.toggle('neutral',!supported);badge.textContent=supported?'READ SUPPORT':'NOT DETECTED';}}}});filter();}};sample.addEventListener('change',updateSample);query.addEventListener('input',filter);detected.addEventListener('change',filter);updateSample();}})();
 </script></body></html>"""
 

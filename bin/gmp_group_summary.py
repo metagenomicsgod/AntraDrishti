@@ -445,14 +445,35 @@ def difference_table(rows: list[dict], groups: Groups, name: str, color: str, di
             'compositional test before reporting it.</p>')
 
 
-def render(summary: dict, groups: Groups) -> str:
+def render(summary: dict, groups: Groups) -> dict[str, str]:
+    """Return HTML pages: the full study-group page plus one page per analysis.
+
+    The per-analysis pages (16S, Target Species, function) are embedded in the
+    matching report tab, so group results sit next to the analysis they describe.
+    """
+    parts = render_sections(summary, groups)
+    legend = "".join(
+        f'<span><i class="dot" style="background:{groups.color(g["name"])}"></i>{esc(g["name"])} <b>{g["samples"]}</b></span>'
+        for g in summary["groups"])
+    strip = (f'<div class="group-strip"><span class="note">Study groups from <code>{esc(groups.column)}</code>:</span>{legend}</div>')
+    pages = {"group_summary.html": page("Study group results", [parts[key] for key in ("groups", "sixteen_s", "target", "function") if key in parts], nav=True)}
+    for key, name, title in (("sixteen_s", "group_16s.html", "16S community by study group"),
+                             ("target", "group_target.html", "Target Species by study group"),
+                             ("function", "group_function.html", "Functional profile by study group")):
+        if key in parts:
+            # Opened on its own, the page carries its group legend; embedded, the report shows it.
+            pages[name] = page(title, [f'<div class="standalone-only">{strip}</div>' + parts[key]], nav=False)
+    return pages
+
+
+def render_sections(summary: dict, groups: Groups) -> dict[str, str]:
     order = groups.order
     group_cards = []
     for group in order:
         members = [s for s in summary["sample_order"] if summary["sample_groups"][s] == group]
         chips = "".join(f'<span class="chip">{esc(s)}</span>' for s in members)
         group_cards.append(f'<article class="group-card" style="border-top-color:{groups.color(group)}"><h3>{esc(group)}</h3><strong>{len(members)} samples</strong><div class="chips">{chips}</div></article>')
-    sections = [f'<section id="groups"><h2>Study groups</h2><p class="note">Groups come from the <code>{esc(groups.column)}</code> metadata column. Every table and chart below lists samples group by group in this order. Control samples and samples without a group label are left out.</p><div class="group-grid">{"".join(group_cards)}</div></section>']
+    parts = {"groups": f'<section id="groups"><h2>Study groups</h2><p class="note">Groups come from the <code>{esc(groups.column)}</code> metadata column. Every table and chart below lists samples group by group in this order. Control samples and samples without a group label are left out.</p><div class="group-grid">{"".join(group_cards)}</div></section>'}
 
     s16 = summary["sixteen_s"]
     if s16.get("status") == "AVAILABLE":
@@ -472,7 +493,7 @@ def render(summary: dict, groups: Groups) -> str:
             f'<td>{s16["alpha_groups"][g]["observed_features"]["median"]:.0f} <small>({s16["alpha_groups"][g]["observed_features"]["q1"]:.0f}–{s16["alpha_groups"][g]["observed_features"]["q3"]:.0f})</small></td>'
             f'<td>{s16["alpha_groups"][g]["shannon"]["median"]:.2f} <small>({s16["alpha_groups"][g]["shannon"]["q1"]:.2f}–{s16["alpha_groups"][g]["shannon"]["q3"]:.2f})</small></td></tr>' for g in order)
         excluded = ", ".join(f'{short(s)} ({s16["depth"][s]:,} reads)' for s in s16["excluded_low_depth"]) or "none"
-        sections.append(f'''<section id="sixteen-s"><h2>16S community by group</h2>
+        parts["sixteen_s"] = (f'''<section id="sixteen-s"><h2>16S community by group</h2>
         <div class="callout"><strong>Samples left out for low depth (&lt; {s16["min_reads"]:,} reads):</strong> {esc(excluded)}</div>
         <h3>Mean genus composition per group</h3>{stacked_bars(group_columns, genera, groups, "Mean genus composition per group")}
         <h3>Genus composition per sample, grouped</h3>{stacked_bars(sample_columns, genera, groups, "Genus composition per sample")}
@@ -503,7 +524,7 @@ def render(summary: dict, groups: Groups) -> str:
             for row in species[:25])
         not_assessable = ", ".join(f'{short(s)} ({target["panel_reads"][s]:,.0f} panel reads)' for s in target["not_assessable"]) or "none"
         no_reference = ", ".join(target["labels_without_reference"]) or "none"
-        sections.append(f'''<section id="target"><h2>Target Species by group</h2>
+        parts["target"] = (f'''<section id="target"><h2>Target Species by group</h2>
         <div class="callout"><strong>Not assessable (&lt; {target["min_panel_reads"]:,} panel reads), left out of every denominator:</strong> {esc(not_assessable)}.<br>
         <strong>Panel labels without a reference sequence (cannot be detected in any sample):</strong> {esc(no_reference)}.</div>
         <div class="table-wrap"><table><thead><tr><th>Species with read support</th>{group_header(groups)}</tr></thead><tbody>{body}</tbody></table></div>
@@ -527,10 +548,19 @@ def render(summary: dict, groups: Groups) -> str:
         <h4>Most abundant features (top 25 of {section["features_total"]:,})</h4>
         <div class="table-wrap"><table><thead><tr><th>Feature</th>{group_header(groups)}</tr></thead><tbody>{body}</tbody></table></div>''')
     if function_parts:
-        sections.append(f'<section id="function"><h2>Functional profile by group</h2>{"".join(function_parts)}<p class="note">Values are each feature\'s share of the sample total, averaged within the group. Low-depth libraries are left out as in the sections above.</p></section>')
-    nav = "".join(f'<a href="#{anchor}">{label}</a>' for anchor, label in (("groups", "Groups"), ("sixteen-s", "16S"), ("target", "Target Species"), ("function", "Function"))
-                  if f'id="{anchor}"' in "".join(sections))
-    return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Study group results</title>
+        parts["function"] = f'<section id="function"><h2>Functional profile by group</h2>{"".join(function_parts)}<p class="note">Values are each feature\'s share of the sample total, averaged within the group. Low-depth libraries are left out, as in the 16S and Target Species group views.</p></section>'
+    return parts
+
+
+def page(title: str, sections: list[str], nav: bool) -> str:
+    nav_html = ""
+    if nav:
+        links = "".join(f'<a href="#{anchor}">{label}</a>' for anchor, label in (("groups", "Groups"), ("sixteen-s", "16S"), ("target", "Target Species"), ("function", "Function"))
+                        if f'id="{anchor}"' in "".join(sections))
+        nav_html = f"<nav>{links}</nav>"
+    # Embedded per-analysis pages sit under the report tab's own heading.
+    heading = f"<h1>{esc(title)}</h1>" if nav else ""
+    return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)}</title>
 <style>
 :root{{--ink:#17231f;--muted:#5d6b66;--line:#dfe6e3;--wash:#f6f8f7}}*{{box-sizing:border-box}}
 body{{margin:0;color:var(--ink);font:14px/1.45 Arial,Helvetica,sans-serif;background:#fff}}
@@ -549,9 +579,11 @@ th,td{{padding:.35rem .5rem;border-bottom:1px solid var(--line);text-align:left;
 .dot{{display:inline-block;width:.65rem;height:.65rem;border-radius:50%;margin-right:.3rem}}
 svg.bars{{width:100%;max-width:1100px;height:auto}}.grid{{stroke:#e5ebe8}}.tick,.label{{font-size:9px;fill:#5d6b66}}.divider{{stroke:#17231f;stroke-dasharray:3 2}}
 .legend{{display:flex;flex-wrap:wrap;gap:.6rem;font-size:.75rem;margin:.3rem 0}}.legend i{{display:inline-block;width:.7rem;height:.7rem;margin-right:.25rem;vertical-align:-1px}}
-</style></head><body><header><h1>Study group results</h1>
+.group-strip{{display:flex;flex-wrap:wrap;align-items:center;gap:.9rem;padding:.2rem 0 .7rem;font-size:.85rem}}
+.embedded .standalone-only,.embedded header{{display:none}}
+</style><script>if(window.self!==window.top)document.documentElement.classList.add('embedded');</script></head><body><header>{heading}
 <p class="guard">Descriptive summaries by study group for research use only. They do not diagnose, predict individual risk or establish causality. Predicted and reference-inferred functions are not measured.</p></header>
-<nav>{nav}</nav>{"".join(sections)}</body></html>'''
+{nav_html}{"".join(sections)}</body></html>'''
 
 
 def run(results: Path, metadata: Path, output: Path, group_column: str, group_order: list[str] | None,
@@ -580,8 +612,12 @@ def run(results: Path, metadata: Path, output: Path, group_column: str, group_or
         "evidence_note": "Descriptive group summaries; not inferential tests and not clinical results.",
     }
     write_tsvs(output, groups, summary)
-    (output / "group_summary.html").write_text(render(summary, groups), encoding="utf-8")
+    pages = render(summary, groups)
+    for name, document in pages.items():
+        (output / name).write_text(document, encoding="utf-8")
     compact = {key: value for key, value in summary.items() if key not in {"sixteen_s", "target_species", "functions"}}
+    compact["pages"] = {key: name for key, name in (("sixteen_s", "group_16s.html"), ("target_species", "group_target.html"),
+                                                   ("functions", "group_function.html")) if name in pages}
     compact["sections"] = {
         "sixteen_s": {k: sixteen_s.get(k) for k in ("status", "included", "excluded_low_depth", "rarefaction_depth", "min_reads")},
         "target_species": {k: target.get(k) for k in ("status", "assessable", "not_assessable", "min_panel_reads")},

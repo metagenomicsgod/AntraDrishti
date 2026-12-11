@@ -383,6 +383,9 @@ communities against user-defined detection and compositional-accuracy gates.
 Eligible generic and Ion 16S cohorts can optionally run the pinned ANCOMBC
 2.12.0 implementation with sensitivity analysis; ineligible designs are
 reported as `NOT_RUN` rather than being assigned differential-abundance claims.
+With metadata, the 16S community, Target Species and Functional profile report
+tabs each end with descriptive study-group results (samples ordered group by
+group, low-depth libraries excluded); see [statistics](docs/statistics.md#study-group-results).
 
 Database paths required by selected branches are checked before sequence tasks
 are launched.

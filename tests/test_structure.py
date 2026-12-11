@@ -161,7 +161,12 @@ class PipelineStructureTests(unittest.TestCase):
         self.assertIn(".mix(ION_16S_PICRUST2.out.results)", main)
         self.assertIn("--group-column '${params.statistics_group_column}'", module)
         self.assertIn('"group_summary*.json"', report)
-        self.assertIn('src="statistics/group_summary/group_summary.html"', report)
+        # Group results live inside each analysis tab, not in a separate view.
+        self.assertIn('_group_block(study_groups, "sixteen_s"', report)
+        self.assertIn('_group_block(study_groups, "target_species"', report)
+        self.assertIn('_group_block(study_groups, "functions"', report)
+        self.assertNotIn('("groups", "Study groups")', report)
+        self.assertIn("path 'group_summary/*.html', emit: html", module)
 
     def test_generic_16s_primer_state_controls_cutadapt(self):
         workflow = (ROOT / "workflows/generic_16s_short.nf").read_text(encoding="utf-8")
