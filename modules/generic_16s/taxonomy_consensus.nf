@@ -19,6 +19,7 @@ process TAXONOMY_CONSENSUS {
     python3 ${projectDir}/bin/gmp_taxonomy_consensus.py \\
       ${inputs} \\
       --min-confidence ${params.taxonomy_min_confidence} \\
+      --primary ${params.taxonomy_primary} \\
       --output-dir taxonomy_consensus
     """
 }

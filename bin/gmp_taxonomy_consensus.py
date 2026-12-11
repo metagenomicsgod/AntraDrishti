@@ -34,8 +34,20 @@ def load_table(path: Path) -> dict[str, tuple[str, float]]:
         return result
 
 
-def consensus(assignments: dict[str, tuple[str, float]], min_confidence: float) -> tuple[str, int, str]:
-    accepted = {db: ranks(tax) for db, (tax, score) in assignments.items() if score >= min_confidence and tax}
+# Deterministic tie-break order when databases disagree and no primary is chosen.
+PRIORITY = ["silva", "gtdb_ssu", "greengenes2", "ncbi_refseq_16s"]
+
+
+def ordered(names, primary: str = "consensus") -> list[str]:
+    preferred = ([primary] if primary not in {"", "consensus"} else []) + PRIORITY
+    rank = {name: index for index, name in enumerate(dict.fromkeys(preferred))}
+    return sorted(names, key=lambda name: (rank.get(name, len(rank)), name))
+
+
+def consensus(assignments: dict[str, tuple[str, float]], min_confidence: float,
+              primary: str = "consensus") -> tuple[str, int, str]:
+    accepted = {db: ranks(assignments[db][0]) for db in ordered(assignments, primary)
+                if assignments[db][1] >= min_confidence and assignments[db][0]}
     if not accepted:
         return "Unassigned", 0, "no_supported_assignment"
     if len(accepted) == 1:
@@ -60,16 +72,26 @@ def consensus(assignments: dict[str, tuple[str, float]], min_confidence: float) 
     return "; ".join(primary[:-1] or primary), 1, "database_conflict"
 
 
-def run(inputs: list[str], output_dir: Path, min_confidence: float) -> None:
-    tables = {}
+def primary_lineage(assignments: dict[str, tuple[str, float]], primary: str, min_confidence: float) -> str:
+    label, score = assignments.get(primary, ("", 0.0))
+    return "; ".join(ranks(label)) if label and score >= min_confidence and ranks(label) else "Unassigned"
+
+
+def run(inputs: list[str], output_dir: Path, min_confidence: float, primary: str = "consensus") -> None:
+    loaded = {}
     for item in inputs:
         if "=" not in item:
             raise ValueError("--input values must use database=path")
         name, raw_path = item.split("=", 1)
-        tables[name] = load_table(Path(raw_path))
+        loaded[name] = load_table(Path(raw_path))
+    if primary not in {"", "consensus"} and primary not in loaded:
+        raise ValueError(f"--primary {primary} was not among the classified databases: {', '.join(loaded)}")
+    # Fixed column order regardless of the order Nextflow delivers the tables in.
+    tables = {name: loaded[name] for name in ordered(loaded, primary)}
     features = sorted(set().union(*(table.keys() for table in tables.values())))
     output_dir.mkdir(parents=True, exist_ok=True)
-    columns = ["feature_id", "consensus_taxonomy", "agreement_count", "status"]
+    source = primary if primary not in {"", "consensus"} else "consensus"
+    columns = ["feature_id", "consensus_taxonomy", "agreement_count", "status", "taxonomy_source"]
     for name in tables:
         columns += [f"{name}_taxonomy", f"{name}_confidence"]
     conflicts = []
@@ -78,9 +100,11 @@ def run(inputs: list[str], output_dir: Path, min_confidence: float) -> None:
         writer.writeheader()
         for feature in features:
             assignments = {name: table[feature] for name, table in tables.items() if feature in table}
-            tax, agreement, status = consensus(assignments, min_confidence)
+            tax, agreement, status = consensus(assignments, min_confidence, primary)
+            if source != "consensus":
+                tax = primary_lineage(assignments, primary, min_confidence)
             row = {"feature_id": feature, "consensus_taxonomy": tax,
-                   "agreement_count": agreement, "status": status}
+                   "agreement_count": agreement, "status": status, "taxonomy_source": source}
             for name, (label, score) in assignments.items():
                 row[f"{name}_taxonomy"] = label; row[f"{name}_confidence"] = score
             writer.writerow(row)
@@ -90,7 +114,13 @@ def run(inputs: list[str], output_dir: Path, min_confidence: float) -> None:
         writer = csv.DictWriter(handle, fieldnames=columns, delimiter="\t")
         writer.writeheader(); writer.writerows(conflicts)
     (output_dir / "taxonomy_consensus_summary.json").write_text(
-        json.dumps({"features": len(features), "conflicts": len(conflicts), "databases": list(tables)}, indent=2),
+        json.dumps({
+            "features": len(features), "conflicts": len(conflicts), "databases": list(tables),
+            "taxonomy_source": source,
+            "method": ("lineage from the selected main database; other databases shown for comparison"
+                       if source != "consensus" else
+                       "deepest lineage shared by at least two databases; single database used as is"),
+        }, indent=2),
         encoding="utf-8",
     )
 
@@ -99,9 +129,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", action="append", required=True, help="database=taxonomy.tsv")
     parser.add_argument("--min-confidence", type=float, default=0.7)
+    parser.add_argument("--primary", default="consensus",
+                        help="database whose lineage is used (silva, gtdb_ssu, greengenes2, ncbi_refseq_16s) "
+                             "or 'consensus' for cross-database agreement")
     parser.add_argument("--output-dir", required=True)
     args = parser.parse_args()
-    run(args.input, Path(args.output_dir), args.min_confidence)
+    run(args.input, Path(args.output_dir), args.min_confidence, args.primary)
     return 0
 
 

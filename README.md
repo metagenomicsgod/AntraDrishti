@@ -170,20 +170,87 @@ nextflow run tests/qiime2_environment_smoke.nf \
 ```
 
 Generic 16S execution requires a region-compatible QIIME 2 SILVA classifier.
-Optional GTDB SSU, Greengenes2, and NCBI RefSeq 16S classifiers add independent
-assignments; the pipeline reports their consensus and all conflicts:
+Optional GTDB, Greengenes2 and NCBI RefSeq 16S classifiers add independent
+assignments. Pinned, checksum-verified QIIME 2 classifiers for SILVA (including
+a human-stool weighted variant), GTDB r220 and Greengenes2 2024.09 can be
+installed from Studio (**References and analysis options → 16S taxonomy
+databases → Install**) or from the command line:
+
+```bash
+python3 bin/setup_references.py --list-classifiers
+python3 bin/setup_references.py --classifier gtdb_r220 --classifier greengenes2_2024_09
+```
+
+`--taxonomy_primary` chooses which database's lineage drives the taxonomy
+tables, diversity labels and report (`silva`, `gtdb_ssu`, `greengenes2`,
+`ncbi_refseq_16s`), or `consensus` (default) for the deepest lineage shared by
+at least two databases. `consensus_taxonomy.tsv` always lists every database's
+assignment side by side, and disagreements are written to
+`taxonomy_conflicts.tsv`. Databases use different names for the same
+organisms (GTDB `Bacillota_A`, SILVA `Bacillota`, Greengenes2 splits
+`Prevotella`/`Segatella` differently), so a consensus is often cut back to a
+higher rank; choose one main database unless you need the cross-database
+agreement.
 
 ```bash
 nextflow run main.nf \
   --input project_input/samplesheet.csv \
   --metadata project_input/metadata.csv \
   --silva_classifier references/silva_classifier.qza \
-  --gtdb_ssu_classifier references/gtdb_ssu_classifier.qza \
-  --greengenes2_classifier references/greengenes2_classifier.qza \
-  --ncbi_16s_classifier references/ncbi_16s_classifier.qza \
+  --gtdb_ssu_classifier references/classifiers/gtdb_r220.qza \
+  --greengenes2_classifier references/classifiers/greengenes2_2024_09_full_length.qza \
+  --taxonomy_primary silva \
+  --database_manifest config/databases.yml \
   --outdir results \
   -profile conda
 ```
+
+### Comparison with published disease markers (GMrepo, optional)
+
+[GMrepo](https://gmrepo.humangut.info/) lists, for pairs of conditions, the
+genera that differed between them in curated human gut studies (LEfSe, per
+project). AntraDrishti can check each of those genera in your 16S data: is it
+detected, which of your groups has more of it, is the difference significant
+here (two-sided permutation test, Benjamini-Hochberg across all genera
+tested), and does the direction agree with GMrepo. Genera that differ in your
+study but are not GMrepo markers are listed separately. This is context for a
+discussion, not validation: GMrepo's studies used other cohorts, regions and
+methods.
+
+GMrepo has 184 comparisons with marker genera: Health against about 160
+conditions, and some conditions against each other (for example ulcerative
+colitis vs Crohn disease). Any of them can be used.
+
+```bash
+python3 bin/gmp_gmrepo.py suggest Control IBD UC   # comparisons that fit your group names
+python3 bin/gmp_gmrepo.py list --search colitis    # or search all of them
+python3 bin/gmp_gmrepo.py fetch <MeSH-1> <MeSH-2>  # IDs from 'suggest' or 'list'
+nextflow run main.nf ... \
+  --gmrepo_markers references/gmrepo/<MeSH-1>_vs_<MeSH-2>.tsv \
+  --gmrepo_group1 <your reference group> \
+  --gmrepo_group2 <group>[,<group>...]             # each compared with the reference
+```
+
+You confirm which study group matches each GMrepo phenotype. Studio lists the
+comparisons that fit your group names first and pre-ticks a group only when its
+name clearly is that condition: the full MeSH name, its natural word order
+("ulcerative colitis"), or a common abbreviation from
+`config/gmrepo_phenotype_aliases.json` (Control/HC for Health, IBD, T2D, …).
+Add your own abbreviations there. Each compared group is tested separately
+against the reference group, and the report opens with an overview of every
+GMrepo marker genus across those comparisons.
+
+**Finished runs.** Open the run in Studio's Runs page and use *Study
+comparisons*: choose the metadata column that defines the groups (or upload a
+new metadata sheet), optionally a GMrepo comparison and the matching groups,
+and click *Update comparisons and report*. The group pages, workbook and report
+are rebuilt from the run's results in about a minute, without re-running
+Nextflow; the previous version is kept in `results/report_backup_<time>/`. The snapshot keeps the fetch date, SHA-256 and citation, which go
+into the report. GMrepo publishes no licence statement, so snapshots stay in
+the git-ignored `references/gmrepo/` and are not redistributed. Cite Dai D. et
+al., *Nucleic Acids Res* 2022;50(D1):D777–D784. Results appear in the 16S
+study-group page, `statistics/group_summary/gmrepo_marker_comparison.tsv` and
+the group workbook. In Studio, open "Compare with published disease markers".
 
 For generic 16S rows with `primer_status=present`, set `primer_forward` and,
 for paired reads, `primer_reverse` in `params.yml`. Cutadapt removes these

@@ -398,6 +398,11 @@ def _collect_ion_assay(outdir: Path) -> dict:
     }
 
 
+def _is_backup(path: Path, outdir: Path) -> bool:
+    """Saved copies of earlier reports must never feed the current report."""
+    return any(part.startswith("report_backup") for part in path.relative_to(outdir).parts[:-1])
+
+
 def collect(outdir: Path) -> dict:
     files = [p for p in outdir.rglob("*") if p.is_file()]
     summaries = []
@@ -405,6 +410,8 @@ def collect(outdir: Path) -> dict:
     seen_payloads = set()
     for pattern in SUMMARY_PATTERNS:
         for match in sorted(outdir.rglob(pattern)):
+            if _is_backup(match, outdir):
+                continue
             resolved = match.resolve()
             if resolved in seen:
                 continue
@@ -962,6 +969,22 @@ def render_html(report: dict) -> str:
         db_rows.append(f"<tr><td>{_esc(name)}</td><td>{_esc(entry.get('release'))}</td>" +
                        f"<td><a href=\"{html.escape(str(entry.get('source', '#')), quote=True)}\">Source</a></td></tr>")
     db_html = "".join(db_rows) or '<tr><td colspan="3">No reference database details available</td></tr>'
+    names = {"silva": "SILVA", "gtdb_ssu": "GTDB", "greengenes2": "Greengenes2", "ncbi_refseq_16s": "NCBI RefSeq 16S"}
+    for item in _lookup(report, "taxonomy_consensus_summary"):
+        data = item["data"]
+        used = ", ".join(names.get(x, x) for x in data.get("databases", [])) or "—"
+        source = data.get("taxonomy_source", "consensus")
+        source_text = (f"{names.get(source, source)} (main database)" if source != "consensus"
+                       else "consensus across databases" if len(data.get("databases", [])) > 1
+                       else f"{used} (only database)")
+        db_html += (f'<tr><td>16S taxonomy used in this report</td><td>{_esc(source_text)}</td>'
+                    f'<td>Classified with: {_esc(used)}; {_fmt(data.get("conflicts"))} ASVs where databases disagree</td></tr>')
+    gm = (study_groups.get("sections") or {}).get("gmrepo") or {}
+    if gm.get("status") == "AVAILABLE":
+        snap = gm.get("snapshot") or {}
+        db_html += (f'<tr><td>GMrepo disease markers ({_esc(gm.get("term1"))} vs {_esc(gm.get("term2"))})</td>'
+                    f'<td>Fetched {_esc(snap.get("fetched_at_utc"))}; SHA-256 {_esc(str(snap.get("sha256") or "")[:16])}…</td>'
+                    f'<td><a href="{html.escape(str(snap.get("comparison_url") or "#"), quote=True)}">Source</a> · {_esc(snap.get("citation"))}</td></tr>')
 
     functional_tables = {
         key for item in functional_items
@@ -1201,7 +1224,7 @@ def render_html(report: dict) -> str:
     if mode == COMBINED_PANEL_MODE:
         ion = report.get("ion_assay") or {}
         ion_overview = f'''<section aria-labelledby="ion-evidence-map"><div class="section-heading"><div><span class="section-kicker">Dual-pool assay</span><h2 id="ion-evidence-map">Scientific evidence map</h2></div></div>
-        <div class="branch-grid"><article class="branch-card branch-16s"><span>16S Gene Pool · S</span><h3>Community profiling</h3><strong>{int(ion.get('feature_table_reads_16s', 0)):,}</strong><p>feature-table reads supporting broad SILVA taxonomy, phylogeny and descriptive diversity.</p></article>
+        <div class="branch-grid"><article class="branch-card branch-16s"><span>16S Gene Pool · S</span><h3>Community profiling</h3><strong>{int(ion.get('feature_table_reads_16s', 0)):,}</strong><p>feature-table reads supporting broad 16S taxonomy, phylogeny and descriptive diversity.</p></article>
         <article class="branch-card branch-target"><span>Target Species Pool · T</span><h3>Competitive target mapping</h3><strong>{int(ion.get('target_mapped_reads', 0)):,}</strong><p>panel-mapped reads reported independently from the 16S abundance scale.</p></article></div>
         <div class="evidence-note"><strong>Interpretation boundary</strong><span>AntraDrishti joins the two branches by biological sample, but does not treat target-mapping counts as 16S relative abundance or as vendor-calibrated clinical calls.</span></div></section>'''
     functional_panel = ""

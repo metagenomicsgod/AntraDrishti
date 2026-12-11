@@ -124,6 +124,7 @@ async function runMetadataImport(path, groupColumn) {
   renderMetadata(validation.samples);
   renderValidation(validation);
   renderGroupColumnBox(state.metadataImport);
+  renderGmrepoChoice();
   const warnings = result.warnings.length ? `<ul>${result.warnings.map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul>` : '';
   const summary = $('#metadata-import-summary');
   summary.className = 'detected';
@@ -554,7 +555,12 @@ function formPayload() {
     project_name: value('project_name'), analysis_mode: currentMode(), read_type: value('read_type'),
     sequence_files: sequenceFiles(), metadata_enabled: metadataEnabled,
     metadata: metadataEnabled ? metadataRows() : [], platform: currentMode() === 'combined_16s_target_panel' ? 'iontorrent' : 'illumina',
-    silva_classifier: value('silva_classifier'), primer_status: value('primer_status'), primer_forward: value('primer_forward'), primer_reverse: value('primer_reverse'),
+    silva_classifier: value('silva_classifier'), gtdb_ssu_classifier: value('gtdb_ssu_classifier'),
+    greengenes2_classifier: value('greengenes2_classifier'), ncbi_16s_classifier: value('ncbi_16s_classifier'),
+    taxonomy_databases: selectedDatabases(), taxonomy_primary: value('taxonomy_primary') || 'silva',
+    gmrepo_markers: value('gmrepo_markers'), gmrepo_group1: value('gmrepo_markers') ? value('gmrepo_group1') : '',
+    gmrepo_group2: value('gmrepo_markers') ? value('gmrepo_group2') : '',
+    primer_status: value('primer_status'), primer_forward: value('primer_forward'), primer_reverse: value('primer_reverse'),
     amplicon_denoiser: value('amplicon_denoiser'), ion_target_strategy: value('ion_target_strategy'), ion_target_results: value('ion_target_results'),
     ion_target_reference: value('ion_target_reference'), ion_target_reference_metadata: value('ion_target_reference_metadata'),
     run_target_function: bool('run_target_function'), ion_target_function_database: value('ion_target_function_database'),
@@ -810,6 +816,7 @@ async function startAnalysis(event) {
 
 async function openRun(runId) {
   state.selectedRun = runId;
+  state.comparisonFor = null;
   $('#run-detail').hidden = false;
   await refreshRunDetail();
   $('#run-detail').scrollIntoView({ behavior:'smooth', block:'start' });
@@ -850,6 +857,7 @@ async function refreshRunDetail() {
     $('#resume-run').hidden = !state.resumeSupported || !['failed','cancelled'].includes(run.status) || configurationCannotResume;
     $('#cancel-run').hidden = !['running','starting'].includes(run.status);
     renderRecovery(run);
+    loadComparisons(state.selectedRun, run);
     if (!['running','starting'].includes(run.status)) clearInterval(state.timer);
   } catch (error) {
     $('#detail-status').className = 'status disconnected';
@@ -936,6 +944,365 @@ async function resumeRun() {
   }
 }
 
+// ---- 16S taxonomy database picker -------------------------------------------------
+let databasePoll = null;
+
+function databaseStatusText(entry) {
+  const install = entry.install || {};
+  if (entry.status === 'installed') return '<span class="db-ok">Installed · checksum verified</span>';
+  if (entry.status === 'installing') return `<span class="db-busy">Downloading… ${install.percent || 0}%</span>`;
+  if (entry.status === 'checksum_mismatch') return '<span class="db-bad">File present but checksum does not match — reinstall</span>';
+  if (install.status === 'failed') return `<span class="db-bad">Install failed: ${escapeHtml(install.error || '')}</span>`;
+  return `<span class="db-missing">Not installed · ${entry.size_mb ? entry.size_mb + ' MB' : '~220 MB'} download</span>`;
+}
+
+function renderDatabases(catalogue) {
+  const host = $('#db-families');
+  if (!host || !catalogue) return;
+  const previous = {};
+  $$('select[data-db-family]', host).forEach(select => { previous[select.dataset.dbFamily] = select.value; });
+  host.innerHTML = catalogue.families.map(family => {
+    const variants = catalogue.classifiers.filter(entry => entry.family === family.id);
+    const fallback = family.required ? (variants.find(v => v.default) || variants[0]).id : '';
+    const known = id => variants.some(v => v.id === id) || (!family.required && id === '');
+    const chosen = known(previous[family.id]) ? previous[family.id] : fallback;
+    const options = (family.required ? '' : '<option value="">Not used</option>') + variants.map(entry =>
+      `<option value="${escapeHtml(entry.id)}" ${entry.id === chosen ? 'selected' : ''}>${escapeHtml(entry.label)}</option>`).join('');
+    const selected = variants.find(entry => entry.id === chosen);
+    const detail = selected ? `
+      <div class="db-detail">
+        <div>${databaseStatusText(selected)}
+          ${selected.status !== 'installed' && selected.status !== 'installing'
+            ? `<button type="button" class="secondary db-install" data-db-id="${escapeHtml(selected.id)}">Install</button>` : ''}</div>
+        <small>${escapeHtml(selected.release)} · ${escapeHtml(selected.region)} · ${escapeHtml(selected.license)} · cite: ${escapeHtml(selected.citation)}</small>
+        <small>${escapeHtml(selected.notes)}</small>
+      </div>` : '';
+    return `<div class="db-family"><label>${escapeHtml(family.label)}${family.required ? ' (always used)' : ''}
+      <select name="db_${escapeHtml(family.id)}" data-db-family="${escapeHtml(family.id)}">${options}</select></label>
+      <p class="helper">${escapeHtml(family.summary)}</p>${detail}</div>`;
+  }).join('');
+  $$('select[data-db-family]', host).forEach(select => select.addEventListener('change', () => {
+    renderDatabases(state.config.databases); scheduleDraftSave();
+  }));
+  $$('.db-install', host).forEach(button => button.addEventListener('click', () => installDatabase(button.dataset.dbId)));
+  const busy = catalogue.classifiers.some(entry => entry.status === 'installing');
+  if (busy && !databasePoll) databasePoll = setInterval(refreshDatabases, 2000);
+  if (!busy && databasePoll) { clearInterval(databasePoll); databasePoll = null; }
+}
+
+async function refreshDatabases() {
+  try {
+    state.config.databases = await api('/api/databases');
+    renderDatabases(state.config.databases);
+  } catch (error) { /* keep the last known list */ }
+}
+
+async function installDatabase(id) {
+  try {
+    await api('/api/databases/install', { method: 'POST', body: JSON.stringify({ id }) });
+  } catch (error) { alert(error.message || String(error)); }
+  await refreshDatabases();
+  if (!databasePoll) databasePoll = setInterval(refreshDatabases, 2000);
+}
+
+function selectedDatabases() {
+  const result = {};
+  $$('select[data-db-family]').forEach(select => { result[select.dataset.dbFamily] = select.value; });
+  return result;
+}
+
+// ---- GMrepo disease-marker comparison -----------------------------------------------
+function studyGroups() {
+  const seen = [];
+  try { metadataRows().forEach(row => { const g = String(row.group || '').trim(); if (g && !seen.includes(g)) seen.push(g); }); } catch { /* no table yet */ }
+  return seen;
+}
+
+// Shared by the new-analysis form and a finished run's comparison panel: one reference group
+// (GMrepo phenotype 1) and any number of groups compared with it (phenotype 2).
+function renderGroupPicker(select1, list2, groups, chosen1, chosen2, onChange) {
+  const options = [...groups];
+  if (chosen1 && !options.includes(chosen1)) options.push(chosen1);
+  select1.innerHTML = '<option value="">Choose a study group</option>' + options.map(g =>
+    `<option value="${escapeHtml(g)}" ${g === chosen1 ? 'selected' : ''}>${escapeHtml(g)}</option>`).join('');
+  const others = groups.filter(g => g !== chosen1);
+  list2.innerHTML = others.length
+    ? others.map(g => `<label class="check"><input type="checkbox" value="${escapeHtml(g)}" ${chosen2.includes(g) ? 'checked' : ''}> ${escapeHtml(g)}</label>`).join('')
+    : '<span class="helper">Import metadata with at least two study groups to list them here.</span>';
+  select1.onchange = () => { renderGroupPicker(select1, list2, groups, select1.value, pickedGroups(list2), onChange); onChange(); };
+  $$('input[type="checkbox"]', list2).forEach(box => box.addEventListener('change', onChange));
+}
+
+function pickedGroups(list2) {
+  return $$('input[type="checkbox"]', list2).filter(box => box.checked).map(box => box.value);
+}
+
+async function suggestGroups(term1, term2, groups) {
+  if (!term1 || !term2 || groups.length < 2) return null;
+  try { return await api('/api/gmrepo/suggest', { method: 'POST', body: JSON.stringify({ term1, term2, groups }) }); }
+  catch { return null; }
+}
+
+async function refreshGmrepoGroups() {
+  const groups = studyGroups();
+  const select1 = $('[name="gmrepo_group1"]');
+  const hidden = $('[name="gmrepo_group2"]');
+  if (!select1 || !hidden) return;
+  let chosen1 = select1.value || select1.dataset.restored || '';
+  let chosen2 = (hidden.value || '').split(',').map(x => x.trim()).filter(Boolean);
+  const path = $('[name="gmrepo_markers"]').value;
+  const item = (state.gmrepo?.installed || []).find(x => x.path === path);
+  let note = '';
+  if (item && !chosen1 && !chosen2.length) {
+    const hint = await suggestGroups(item.term1, item.term2, groups);
+    if (hint && (hint.group1 || hint.group2.length)) {
+      chosen1 = hint.group1; chosen2 = hint.group2;
+      hidden.value = chosen2.join(',');
+      note = hint.basis;
+    }
+  }
+  const sync = () => {
+    hidden.value = pickedGroups($('#gmrepo-group2-list')).join(',');
+    delete select1.dataset.restored;
+    $('#gmrepo-suggestion').textContent = '';
+    scheduleDraftSave();
+  };
+  renderGroupPicker(select1, $('#gmrepo-group2-list'), groups, chosen1, chosen2, sync);
+  $('#gmrepo-suggestion').textContent = note;
+}
+
+// One searchable list of GMrepo comparisons, used by the new-analysis form and the run panel.
+// Option values: a fetched snapshot's path, or "mesh:D…/D…" for one that is fetched when chosen.
+// Nothing is pre-selected: comparisons that fit the study's own group names are listed first.
+const gmrepoKey = c => `${c.mesh_id1}/${c.mesh_id2}`;
+
+async function ensureGmrepo() {
+  if (!state.gmrepo) { try { state.gmrepo = await api('/api/gmrepo'); } catch { state.gmrepo = { installed: [], comparisons: [] }; } }
+  return state.gmrepo;
+}
+
+async function studySuggestions(groups) {
+  const key = groups.join('\u0001');
+  state.gmrepoHints = state.gmrepoHints || {};
+  if (groups.length < 2) return [];
+  if (!(key in state.gmrepoHints)) {
+    try { state.gmrepoHints[key] = (await api('/api/gmrepo/suggest', { method: 'POST', body: JSON.stringify({ groups }) })).comparisons || []; }
+    catch { state.gmrepoHints[key] = []; }
+  }
+  return state.gmrepoHints[key];
+}
+
+function gmrepoTerms(value) {
+  const info = state.gmrepo || { installed: [], comparisons: [] };
+  if (!value) return null;
+  if (value.startsWith('mesh:')) return info.comparisons.find(c => gmrepoKey(c) === value.slice(5)) || null;
+  return info.installed.find(x => x.path === value) || null;
+}
+
+function gmrepoOptions(search, suggestions, current, offLabel) {
+  const info = state.gmrepo || { installed: [], comparisons: [] };
+  const installed = new Map(info.installed.map(item => [gmrepoKey(item), item]));
+  const value = c => installed.has(gmrepoKey(c)) ? installed.get(gmrepoKey(c)).path : `mesh:${gmrepoKey(c)}`;
+  const counts = new Map(info.comparisons.map(c => [gmrepoKey(c), c]));
+  const label = c => {
+    const full = counts.get(gmrepoKey(c)) || c;
+    const extra = full.markers ? ` — ${full.markers} markers, ${full.projects} project(s)` : '';
+    return `${c.term1} vs ${c.term2}${extra}${installed.has(gmrepoKey(c)) ? ' · fetched' : ''}`;
+  };
+  const option = c => `<option value="${escapeHtml(value(c))}" ${value(c) === current ? 'selected' : ''}>${escapeHtml(label(c))}</option>`;
+  const needle = search.trim().toLowerCase();
+  const shown = new Set();
+  const group = (title, items) => {
+    const fresh = items.filter(c => !shown.has(gmrepoKey(c)));
+    fresh.forEach(c => shown.add(gmrepoKey(c)));
+    return fresh.length ? `<optgroup label="${escapeHtml(title)}">${fresh.map(option).join('')}</optgroup>` : '';
+  };
+  const matches = c => !needle || `${c.term1} ${c.term2}`.toLowerCase().includes(needle);
+  const all = [...info.comparisons].filter(matches).sort((a, b) => (a.term2 + a.term1).localeCompare(b.term2 + b.term1));
+  let html = `<option value="">${escapeHtml(offLabel)}</option>`;
+  html += group('Fits your study groups', suggestions.filter(matches));
+  html += group('Already fetched', info.installed.filter(matches));
+  html += group(needle ? `Matching “${search.trim()}” (${all.length})` : `All GMrepo comparisons (${all.length})`, all);
+  if (current && !shown.has(current.startsWith('mesh:') ? current.slice(5) : (gmrepoTerms(current) && gmrepoKey(gmrepoTerms(current))))) {
+    const item = gmrepoTerms(current);
+    if (item) html += `<option value="${escapeHtml(current)}" selected>${escapeHtml(label(item))}</option>`;
+  }
+  return html;
+}
+
+async function chooseGmrepo(value, statusEl) {
+  // A comparison not fetched yet is fetched now; returns the snapshot path (or '' when off).
+  if (!value.startsWith('mesh:')) return value;
+  const [mesh_id1, mesh_id2] = value.slice(5).split('/');
+  statusEl.textContent = 'Fetching this comparison from GMrepo…';
+  const info = await api('/api/gmrepo/fetch', { method: 'POST', body: JSON.stringify({ mesh_id1, mesh_id2 }) });
+  state.gmrepo = info;
+  const fetched = info.installed.find(x => x.mesh_id1 === mesh_id1 && x.mesh_id2 === mesh_id2);
+  return fetched ? fetched.path : '';
+}
+
+function renderGmrepo(info) {
+  if (info) state.gmrepo = info;
+  renderGmrepoChoice();
+}
+
+async function renderGmrepoChoice() {
+  const info = state.gmrepo;
+  if (!info) return;
+  const suggestions = await studySuggestions(studyGroups());
+  const path = $('[name="gmrepo_markers"]').value;
+  $('#gmrepo-choice').innerHTML = gmrepoOptions($('#gmrepo-search').value, suggestions, path, 'Off — do not compare');
+  $('#gmrepo-status').textContent = info.error || (suggestions.length
+    ? `${suggestions.length} GMrepo comparison(s) fit your group names; search to see others. Cite: ${info.citation}`
+    : `Search or pick any of GMrepo's ${info.comparisons.length} comparisons. Cite: ${info.citation}`);
+  updateGmrepoTerms();
+}
+
+async function onGmrepoChoice() {
+  const choice = $('#gmrepo-choice').value;
+  try {
+    $('[name="gmrepo_markers"]').value = await chooseGmrepo(choice, $('#gmrepo-status'));
+  } catch (error) {
+    $('#gmrepo-status').textContent = error.message || String(error);
+    $('[name="gmrepo_markers"]').value = '';
+  }
+  // A different comparison means different phenotypes: start the group match afresh.
+  $('[name="gmrepo_group1"]').value = ''; delete $('[name="gmrepo_group1"]').dataset.restored;
+  $('[name="gmrepo_group2"]').value = '';
+  await renderGmrepoChoice();
+  scheduleDraftSave();
+}
+
+function updateGmrepoTerms() {
+  const item = gmrepoTerms($('[name="gmrepo_markers"]').value);
+  $('#gmrepo-term1').textContent = item ? item.term1 : 'Phenotype 1';
+  $('#gmrepo-term2').textContent = item ? item.term2 : 'Phenotype 2';
+  refreshGmrepoGroups();
+}
+
+async function loadGmrepo() {
+  try { renderGmrepo(await api('/api/gmrepo')); } catch (error) { $('#gmrepo-status').textContent = error.message || String(error); }
+}
+
+// ---- Study comparisons on a finished run ---------------------------------------------
+async function loadComparisons(runId, run) {
+  const panel = $('#comparison-panel');
+  if (!run || run.status !== 'completed' || !run.report_url) { panel.hidden = true; return; }
+  if (state.comparisonFor === runId && state.comparisonInfo?.job?.status !== 'running') { panel.hidden = false; return; }
+  try {
+    const info = await api(`/api/runs/${runId}/comparisons`);
+    renderComparisonPanel(runId, info);
+  } catch (error) { panel.hidden = true; }
+}
+
+function renderComparisonPanel(runId, info) {
+  const fresh = state.comparisonFor !== runId;
+  state.comparisonFor = runId; state.comparisonInfo = info;
+  const panel = $('#comparison-panel');
+  panel.hidden = !info.available;
+  if (!info.available) return;
+  const current = info.current || {};
+  $('#cmp-current').innerHTML = current.group_column
+    ? `Report now: groups from <b>${escapeHtml(current.group_column)}</b> (${escapeHtml((current.groups || []).join(', '))})${current.gmrepo ? `; GMrepo ${escapeHtml(current.gmrepo)}` : '; no GMrepo comparison'}.`
+    : 'This report has no study-group comparisons yet.';
+  const meta = info.metadata || {};
+  $('#cmp-metadata').textContent = meta.source === 'imported' ? `Metadata: ${meta.name} (added in Studio).`
+    : meta.source === 'run' ? 'Metadata: the sheet used for this run.' : 'This run has no study metadata yet. Add a sheet with sample IDs and groups.';
+  if (fresh || info.job?.status !== 'running') {
+    const settings = info.settings || {};
+    const columns = meta.columns || [];
+    $('#cmp-column').innerHTML = columns.length
+      ? columns.map(c => `<option value="${escapeHtml(c.column)}" ${c.column === settings.group_column ? 'selected' : ''}>${escapeHtml(c.column)} — ${escapeHtml(Object.entries(c.groups).map(([g, n]) => `${g} ${n}`).join(' · '))}</option>`).join('')
+      : '<option value="">No column with 2–12 groups</option>';
+    const previous = settings.gmrepo_markers || (current.gmrepo_status === 'AVAILABLE' ? (info.gmrepo_installed || []).find(s => `${s.term1} vs ${s.term2}` === current.gmrepo)?.path : '');
+    state.cmpChoice = previous || '';
+    fillComparisonChoice().then(() => renderComparisonGroups(false));
+  }
+  renderComparisonJob(info.job || {});
+}
+
+function comparisonGroups() {
+  const column = (state.comparisonInfo?.metadata?.columns || []).find(c => c.column === $('#cmp-column').value);
+  return column ? Object.keys(column.groups) : [];
+}
+
+async function fillComparisonChoice() {
+  await ensureGmrepo();
+  const current = $('#cmp-gmrepo').value || state.cmpChoice || '';
+  const suggestions = await studySuggestions(comparisonGroups());
+  $('#cmp-gmrepo').innerHTML = gmrepoOptions($('#cmp-search').value, suggestions, current, 'Off — no GMrepo comparison');
+}
+
+async function renderComparisonGroups(userChanged) {
+  const info = state.comparisonInfo || {};
+  state.cmpChoice = $('#cmp-gmrepo').value;
+  const groups = comparisonGroups();
+  const snapshot = gmrepoTerms($('#cmp-gmrepo').value);
+  $('#cmp-gmrepo-groups').hidden = !snapshot;
+  $('#cmp-suggestion').textContent = '';
+  if (!snapshot) return;
+  $('#cmp-term1').textContent = snapshot.term1;
+  $('#cmp-term2').textContent = snapshot.term2;
+  const settings = info.settings || {};
+  let chosen1 = !userChanged && groups.includes(settings.gmrepo_group1) ? settings.gmrepo_group1 : '';
+  let chosen2 = !userChanged ? (settings.gmrepo_group2 || []).filter(g => groups.includes(g)) : [];
+  if (!chosen1 && !chosen2.length) {
+    const hint = await suggestGroups(snapshot.term1, snapshot.term2, groups);
+    if (hint && (hint.group1 || hint.group2.length)) {
+      chosen1 = hint.group1; chosen2 = hint.group2;
+      $('#cmp-suggestion').textContent = hint.basis;
+    } else {
+      $('#cmp-suggestion').textContent = `Choose which of your groups is ${snapshot.term1} and which to compare as ${snapshot.term2}.`;
+    }
+  }
+  renderGroupPicker($('#cmp-group1'), $('#cmp-group2'), groups, chosen1, chosen2, () => { $('#cmp-suggestion').textContent = ''; });
+}
+
+function renderComparisonJob(job) {
+  const running = job.status === 'running';
+  $('#cmp-run').disabled = running;
+  $('#cmp-status').textContent = running ? `Updating: ${job.step || 'working'}…`
+    : job.status === 'completed' ? `Updated ${String(job.finished_at || '').replace('T', ' ').slice(0, 16)} UTC. Previous version: results/${job.backup}. Open the report to see it.`
+    : job.status === 'failed' ? `Update failed: ${job.error || 'see comparisons/job.log'}. The previous report is unchanged.` : '';
+  clearTimeout(state.comparisonTimer);
+  if (running) state.comparisonTimer = setTimeout(async () => {
+    if (!state.comparisonFor) return;
+    try { renderComparisonPanel(state.comparisonFor, await api(`/api/runs/${state.comparisonFor}/comparisons`)); } catch { /* retry on next open */ }
+  }, 3000);
+}
+
+async function runComparisonUpdate() {
+  const runId = state.comparisonFor;
+  if (!runId) return;
+  const payload = { group_column: $('#cmp-column').value, gmrepo_markers: $('#cmp-gmrepo').value };
+  if (payload.gmrepo_markers) {
+    if (payload.gmrepo_markers.startsWith('mesh:')) $('#cmp-status').textContent = 'Fetching this comparison from GMrepo…';
+    payload.gmrepo_group1 = $('#cmp-group1').value;
+    payload.gmrepo_group2 = pickedGroups($('#cmp-group2'));
+    if (!payload.gmrepo_group1 || !payload.gmrepo_group2.length) { toast('Choose the reference group and at least one group to compare.', true); return; }
+  }
+  try {
+    const info = await api(`/api/runs/${runId}/comparisons`, { method: 'POST', body: JSON.stringify(payload) });
+    renderComparisonPanel(runId, info);
+    toast('Updating study comparisons. The report is rebuilt when it finishes.');
+  } catch (error) { toast(error.message, true); }
+}
+
+async function importRunMetadata(file) {
+  const runId = state.comparisonFor;
+  if (!file || !runId) return;
+  $('#cmp-metadata').textContent = `Reading ${file.name}…`;
+  try {
+    const upload = await uploadOne(file, `run-${runId}`, () => {}, 'table');
+    const info = await api(`/api/runs/${runId}/comparisons/metadata`, { method: 'POST', body: JSON.stringify({ path: upload.path }) });
+    state.comparisonFor = null;
+    renderComparisonPanel(runId, info);
+    toast(`${info.matched_samples} of ${info.total_samples} samples matched. Choose the group column, then update.`);
+    if (info.import_warnings?.length) $('#cmp-suggestion').textContent = info.import_warnings.join(' ');
+  } catch (error) { $('#cmp-metadata').textContent = error.message; toast(error.message, true); }
+  finally { $('#cmp-metadata-picker').value = ''; }
+}
+
 function updateModeOptions() {
   const mode = currentMode();
   $('#amplicon-options').hidden = false;
@@ -1012,6 +1379,8 @@ async function restoreDraft() {
       const el = $(`#analysis-form [name="${CSS.escape(name)}"]`);
       if (!el || el.type === 'file') return;
       if ('checked' in saved) el.checked = saved.checked; else el.value = saved.value;
+      // Options of some selects load later (GMrepo lists, study groups); remember the wanted value.
+      if (el.tagName === 'SELECT' && !('checked' in saved) && el.value !== saved.value) el.dataset.restored = saved.value;
     });
     if ($('#sequence-folder')) $('#sequence-folder').value = draft.sequence_folder || '';
     state.sequenceOverrides = draft.sequence_overrides || {};
@@ -1022,6 +1391,8 @@ async function restoreDraft() {
     if (summary && draft.metadata_summary) { summary.innerHTML = draft.metadata_summary; summary.className = draft.metadata_summary_class || 'detected'; }
     const folder = $('#folder-scan-summary');
     if (folder && draft.folder_summary) { folder.innerHTML = draft.folder_summary; folder.hidden = Boolean(draft.folder_summary_hidden); }
+    if (state.config) renderDatabases(state.config.databases);
+    if (state.gmrepo) renderGmrepo(state.gmrepo);
     updateModeOptions();
     updateMetadataOptions();
     if ($('[name="sequence_paths"]').value.trim()) {
@@ -1092,7 +1463,16 @@ async function init() {
       engine.textContent = runnable ? 'Workflow engine ready' : 'GUI ready · start from Ubuntu for analysis';
       engine.classList.add(runnable ? 'ready' : 'error');
     }
-    if (config.defaults.silva_classifier) $('[name="silva_classifier"]').value = config.defaults.silva_classifier;
+    renderDatabases(config.databases);
+    loadGmrepo();
+    $('#gmrepo-choice').addEventListener('change', onGmrepoChoice);
+    $('#gmrepo-search').addEventListener('input', () => renderGmrepoChoice());
+    $('#cmp-search').addEventListener('input', () => fillComparisonChoice());
+    $('#gmrepo-options').addEventListener('toggle', refreshGmrepoGroups);
+    $('#cmp-metadata-picker').addEventListener('change', event => importRunMetadata(event.target.files[0]));
+    $('#cmp-column').addEventListener('change', async () => { await fillComparisonChoice(); renderComparisonGroups(true); });
+    $('#cmp-gmrepo').addEventListener('change', () => renderComparisonGroups(true));
+    $('#cmp-run').addEventListener('click', runComparisonUpdate);
     if (config.defaults.ion_target_reference) $('[name="ion_target_reference"]').value = config.defaults.ion_target_reference;
     if (config.defaults.ion_target_reference_metadata) $('[name="ion_target_reference_metadata"]').value = config.defaults.ion_target_reference_metadata;
     if (config.defaults.ion_target_function_database) $('[name="ion_target_function_database"]').value = config.defaults.ion_target_function_database;

@@ -12,6 +12,31 @@ It can also be run directly:
 python3 bin/setup_references.py
 ```
 
+## Additional 16S taxonomy databases
+
+These pre-trained classifiers come from the official QIIME 2 data resources
+(https://library.qiime2.org/data-resources). Each one is pinned to the SHA-256
+published there and installed under `references/classifiers/` with an
+`*_ATTRIBUTION.txt` file. They need QIIME 2 2024.5 to 2026.1 (scikit-learn 1.4.2).
+
+| ID | Database | Size | Use |
+|---|---|---|---|
+| `silva_138_2` | SILVA 138.2 SSU Ref NR99, full-length, uniform | ~220 MB | Default; always installed |
+| `silva_138_human_stool` | SILVA 138 99%, human-stool weighted | 218 MB | Experimental; may improve precision for stool |
+| `gtdb_r220` | GTDB r220, full-length | 203 MB | Genome-based taxonomy |
+| `gtdb_r220_human_stool` | GTDB r220, human-stool weighted | 203 MB | Experimental; unreliable for *Bacteroides* |
+| `greengenes2_2024_09` | Greengenes2 2024.09, full-length backbone | 180 MB | Any 16S region, including the Ion multi-region kit |
+| `greengenes2_2024_09_v4` | Greengenes2 2024.09, V4 515F/806R | 49 MB | Single-amplicon V4 data only |
+
+```bash
+python3 bin/setup_references.py --list-classifiers
+python3 bin/setup_references.py --classifier gtdb_r220     # or --classifier all
+```
+
+Studio offers the same list with Install buttons and writes a per-run database
+manifest with the release, source and checksum of exactly the variants used.
+Cite each database you use (see its attribution file).
+
 Keep every additional downloaded release under this directory and record its
 release, source, local path, and checksum in a project copy of
 `config/databases.yml`.

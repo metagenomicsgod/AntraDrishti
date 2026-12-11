@@ -76,6 +76,7 @@
     "greengenes2_classifier": {"type": ["string", "null"], "format": "file-path"},
     "ncbi_16s_classifier": {"type": ["string", "null"], "format": "file-path"},
     "taxonomy_min_confidence": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.7},
+    "taxonomy_primary": {"type": "string", "enum": ["consensus", "silva", "gtdb_ssu", "greengenes2", "ncbi_refseq_16s"], "default": "consensus"},
     "primer_forward": {"type": ["string", "null"]},
     "primer_reverse": {"type": ["string", "null"]},
     "cutadapt_error_rate": {"type": "number", "minimum": 0, "maximum": 0.3, "default": 0.1},
@@ -107,6 +108,9 @@
     "statistics_group_order": {"type": "string", "default": "", "description": "Comma-separated display order of study groups; empty keeps metadata order"},
     "group_summary_min_16s_reads": {"type": "integer", "minimum": 0, "default": 1000},
     "group_summary_min_target_reads": {"type": "integer", "minimum": 0, "default": 1000},
+    "gmrepo_markers": {"type": ["string", "null"], "format": "file-path", "description": "GMrepo comparison snapshot TSV from bin/gmp_gmrepo.py fetch"},
+    "gmrepo_group1": {"type": ["string", "null"], "description": "Study group matching GMrepo phenotype 1 (for example Health)"},
+    "gmrepo_group2": {"type": ["string", "null"], "description": "Study group(s) matching GMrepo phenotype 2 (the disease); comma-separated to compare several with the reference group"},
     "diversity_alpha_view": {
       "type": "string",
       "enum": ["sample", "box", "raincloud", "points"],

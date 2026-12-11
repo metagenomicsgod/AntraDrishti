@@ -410,6 +410,410 @@ def score_primer_catalogue(sequences: list[str], direction: str) -> list[dict[st
     return sorted(scored, key=lambda item: (item["score"], len(item["sequence"])), reverse=True)
 
 
+_CLASSIFIERS_MODULE = None
+
+
+def classifiers():
+    """Load bin/gmp_classifiers.py (standard library only) once, without changing sys.path."""
+    global _CLASSIFIERS_MODULE
+    if _CLASSIFIERS_MODULE is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("gmp_classifiers", ROOT / "bin" / "gmp_classifiers.py")
+        module = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(module)
+        _CLASSIFIERS_MODULE = module
+    return _CLASSIFIERS_MODULE
+
+
+DATABASE_INSTALLS = STATE / "database_installs"
+DATABASE_PROCESSES: dict[str, subprocess.Popen[str]] = {}
+
+
+def database_install_state(classifier_id: str) -> dict[str, Any]:
+    path = DATABASE_INSTALLS / f"{classifier_id}.json"
+    if not path.exists():
+        return {}
+    state = json.loads(path.read_text(encoding="utf-8"))
+    with PROCESS_LOCK:
+        process = DATABASE_PROCESSES.get(classifier_id)
+    log_path = DATABASE_INSTALLS / f"{classifier_id}.log"
+    log_text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
+    percents = re.findall(r"Downloading [^:\r\n]*:\s*(\d+)%", log_text)
+    state["percent"] = int(percents[-1]) if percents else 0
+    if state.get("status") == "running" and (process is None or process.poll() is not None):
+        exit_code = process.poll() if process is not None else None
+        state["status"] = "completed" if exit_code == 0 else "failed"
+        if state["status"] == "failed":
+            lines = [line for line in re.split(r"[\r\n]+", log_text) if line.strip() and "Downloading" not in line]
+            state["error"] = " ".join(lines[-3:])[-400:] or "The download stopped before finishing."
+        path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    return state
+
+
+def database_catalogue() -> dict[str, Any]:
+    catalogue = classifiers().catalogue_status()
+    for entry in catalogue["classifiers"]:
+        install = database_install_state(entry["id"])
+        if install.get("status") == "running":
+            entry["status"] = "installing"
+        entry["install"] = install
+    return catalogue
+
+
+def launch_database_install(payload: dict[str, Any]) -> dict[str, Any]:
+    """Download one pinned classifier in the background with the checksum-verifying installer."""
+    classifier_id = str(payload.get("id", "")).strip()
+    module = classifiers()
+    if classifier_id not in module.BY_ID:
+        raise ValueError(f"Unknown database '{classifier_id}'.")
+    with PROCESS_LOCK:
+        running = DATABASE_PROCESSES.get(classifier_id)
+        if running is not None and running.poll() is None:
+            return {"id": classifier_id, "status": "running"}
+    if module.status(classifier_id) == "installed":
+        return {"id": classifier_id, "status": "completed"}
+    DATABASE_INSTALLS.mkdir(parents=True, exist_ok=True)
+    command = [sys.executable, str(ROOT / "bin" / "setup_references.py"), "--classifier", classifier_id]
+    log_handle = (DATABASE_INSTALLS / f"{classifier_id}.log").open("w", encoding="utf-8")
+    process = subprocess.Popen(command, cwd=str(ROOT), stdout=log_handle, stderr=subprocess.STDOUT,
+                               stdin=subprocess.DEVNULL, text=True)
+    log_handle.close()
+    state = {"id": classifier_id, "status": "running", "started_at": utc_now(), "pid": process.pid}
+    (DATABASE_INSTALLS / f"{classifier_id}.json").write_text(json.dumps(state, indent=2), encoding="utf-8")
+    with PROCESS_LOCK:
+        DATABASE_PROCESSES[classifier_id] = process
+    return state
+
+
+GMREPO_CACHE = STATE / "gmrepo_comparisons.json"
+COMPARISON_JOBS: dict[str, threading.Thread] = {}
+COMPARISON_LOCK = threading.Lock()
+GROUPING_SKIP = {"sample_id", "biological_sample_id", "subject_id", "notes", "collection_date", "age", "bmi",
+                 "control_type"}
+
+
+def split_group_list(value: Any) -> list[str]:
+    items = value if isinstance(value, list) else str(value or "").split(",")
+    return list(dict.fromkeys(str(item).strip() for item in items if str(item).strip()))
+
+
+def gmrepo_suggest(payload: dict[str, Any]) -> dict[str, Any]:
+    """From the study's group names: which groups match a chosen comparison's phenotypes, or, with
+    no comparison chosen yet, which GMrepo comparisons fit the study at all."""
+    groups = [str(g) for g in payload.get("groups") or [] if str(g).strip()]
+    module = gmrepo()
+    if payload.get("term1") or payload.get("term2"):
+        return module.suggest_groups(str(payload.get("term1", "")), str(payload.get("term2", "")), groups)
+    return {"comparisons": module.suggest_comparisons(gmrepo_state()["comparisons"], groups)}
+
+
+def resolve_gmrepo_choice(choice: str) -> str:
+    """A fetched snapshot path, or 'mesh:D…/D…' for a GMrepo comparison to fetch now."""
+    choice = str(choice or "").strip()
+    if choice.startswith("mesh:"):
+        mesh1, _, mesh2 = choice[5:].partition("/")
+        fetch_gmrepo({"mesh_id1": mesh1, "mesh_id2": mesh2})
+        return str(gmrepo().snapshot_path(mesh1, mesh2))
+    return choice
+
+
+# ---- Study comparisons for finished runs ------------------------------------------------------
+# Rebuild the study-group summary (16S/Target/function by group, GMrepo marker comparison) and the
+# report from a finished run's results, without re-running Nextflow. Earlier versions are kept in
+# results/report_backup_<time>/ and the run's own files are never deleted.
+
+def _comparison_dir(run_id: str) -> Path:
+    return RUNS / run_id / "comparisons"
+
+
+def _read_json(path: Path, default: Any) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def _active_metadata(run_id: str) -> tuple[Path | None, str]:
+    settings = _read_json(_comparison_dir(run_id) / "settings.json", {})
+    imported = settings.get("metadata_file")
+    if imported and (_comparison_dir(run_id) / imported).is_file():
+        return _comparison_dir(run_id) / imported, "imported"
+    original = RUNS / run_id / "metadata.csv"
+    if original.is_file():
+        with original.open(encoding="utf-8-sig", newline="") as handle:
+            if any(any((value or "").strip() for key, value in row.items() if key != "sample_id") for row in csv.DictReader(handle)):
+                return original, "run"
+    return None, ""
+
+
+def grouping_columns(metadata: Path) -> list[dict[str, Any]]:
+    """Metadata columns that can define study groups: 2 to 12 distinct values among biological samples."""
+    with metadata.open(encoding="utf-8-sig", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    found = []
+    for column in (rows[0].keys() if rows else []):
+        if column in GROUPING_SKIP:
+            continue
+        counts: dict[str, int] = {}
+        canonical: dict[str, str] = {}
+        for row in rows:
+            if str(row.get("control_type", "")).strip().lower() not in {"", "sample"}:
+                continue
+            label = re.sub(r"\s+", " ", str(row.get(column, "") or "").strip())
+            if label:
+                label = canonical.setdefault(label.lower(), label)
+                counts[label] = counts.get(label, 0) + 1
+        if 2 <= len(counts) <= 12:
+            found.append({"column": column, "groups": counts})
+    found.sort(key=lambda item: (item["column"] != "group", item["column"]))
+    return found
+
+
+def comparison_state(run_id: str) -> dict[str, Any]:
+    state = reconcile_run_state(run_id)
+    results = RUNS / run_id / "results"
+    available = state.get("status") == "completed" and (results / "gut_microbiome_report.json").is_file()
+    metadata, source = _active_metadata(run_id)
+    settings = _read_json(_comparison_dir(run_id) / "settings.json", {})
+    current = _read_json(results / "statistics" / "group_summary" / "group_summary.json", {})
+    gm = ((current.get("sections") or {}).get("gmrepo") or {})
+    if not settings and current:
+        settings = {"group_column": current.get("group_column", ""),
+                    "gmrepo_group1": gm.get("group1", ""),
+                    "gmrepo_group2": gm.get("groups2") or ([gm["group2"]] if gm.get("group2") else [])}
+    job = _read_json(_comparison_dir(run_id) / "job.json", {})
+    with COMPARISON_LOCK:
+        thread = COMPARISON_JOBS.get(run_id)
+    if job.get("status") == "running" and not (thread and thread.is_alive()):
+        job.update(status="failed", error="Studio restarted while the update was running; start it again.")
+    return {
+        "available": available,
+        "reason": "" if available else "Comparisons can be updated once the analysis has completed with a report.",
+        "metadata": {"source": source, "name": metadata.name if metadata else "",
+                     "columns": grouping_columns(metadata) if metadata else []},
+        "settings": settings, "job": job,
+        "current": {"group_column": current.get("group_column"),
+                    "groups": [g.get("name") for g in current.get("groups") or []],
+                    "gmrepo_status": gm.get("status"),
+                    "gmrepo": f'{gm.get("term1")} vs {gm.get("term2")}' if gm.get("status") == "AVAILABLE" else ""},
+        "gmrepo_installed": [{"path": s["path"], "term1": s["phenotype1"]["term"], "term2": s["phenotype2"]["term"],
+                              "fetched_at_utc": s.get("fetched_at_utc")} for s in gmrepo().installed_snapshots()],
+    }
+
+
+def import_run_metadata(run_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Match a new metadata sheet to a finished run's libraries and keep it beside the run."""
+    state = reconcile_run_state(run_id)
+    table = native_path(str(payload.get("path", ""))).resolve()
+    if not table.is_file() or not table.name.lower().endswith(TABLE_UPLOAD_SUFFIXES):
+        raise ValueError("Select a readable CSV, TSV, XLSX or XLS metadata file.")
+    with (RUNS / run_id / "samplesheet.csv").open(encoding="utf-8-sig", newline="") as handle:
+        libraries = list(csv.DictReader(handle))
+    files = [{**row, "path": row.get("r1") or row.get("bam") or row.get("library_id", ""),
+              "sequencing_run": row.get("run_id", "")} for row in libraries]
+    result = import_metadata(table, files, str(state.get("analysis_mode", "")), str(payload.get("group_column", "") or ""))
+    by_id = {row["sample_id"]: row for row in result["metadata"]}
+    rows: dict[str, dict[str, str]] = {}
+    for original, updated in zip(libraries, result["sequence_files"]):
+        record = by_id.get(updated.get("sample_id", ""))
+        if record and original.get("sample_id"):
+            # Keep the run's own sample id (which names its results) and remember the sheet's id.
+            rows.setdefault(original["sample_id"], {**record, "sample_id": original["sample_id"],
+                                                     "biological_sample_id": record["sample_id"]})
+    if not rows:
+        raise ValueError("No row in this sheet matched the run's libraries (by sample id or barcode).")
+    target = _comparison_dir(run_id)
+    target.mkdir(parents=True, exist_ok=True)
+    name = f"metadata_{datetime.now():%Y%m%d-%H%M%S}.csv"
+    fields = list(dict.fromkeys(["sample_id", "biological_sample_id", *METADATA_FIELDS]))
+    write_csv(target / name, fields, list(rows.values()))
+    settings = _read_json(target / "settings.json", {})
+    settings["metadata_file"] = name
+    (target / "settings.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    return {**comparison_state(run_id), "import_warnings": result.get("warnings", []),
+            "matched_samples": len(rows), "total_samples": len({row.get("sample_id") for row in libraries})}
+
+
+def launch_comparison_update(run_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    info = comparison_state(run_id)
+    if not info["available"]:
+        raise ValueError(info["reason"])
+    with COMPARISON_LOCK:
+        thread = COMPARISON_JOBS.get(run_id)
+        if thread and thread.is_alive():
+            raise ValueError("An update of this run's comparisons is already running.")
+    metadata, _ = _active_metadata(run_id)
+    if not metadata:
+        raise ValueError("This run has no metadata with study groups. Add a metadata sheet first.")
+    column = str(payload.get("group_column", "") or "").strip()
+    columns = {item["column"]: item["groups"] for item in info["metadata"]["columns"]}
+    if column not in columns:
+        raise ValueError("Choose a metadata column that holds at least two study groups.")
+    groups = {g.lower(): g for g in columns[column]}
+    settings = {"metadata_file": (_read_json(_comparison_dir(run_id) / "settings.json", {}).get("metadata_file")),
+                "group_column": column, "gmrepo_markers": "", "gmrepo_group1": "", "gmrepo_group2": []}
+    markers = str(payload.get("gmrepo_markers", "") or "").strip()
+    if markers.startswith("mesh:"):
+        markers = resolve_gmrepo_choice(markers)
+        info = comparison_state(run_id)
+    if markers:
+        installed = {s["path"] for s in info["gmrepo_installed"]}
+        if markers not in installed:
+            raise ValueError("Choose a GMrepo comparison that has been fetched (and whose checksum still matches).")
+        group1 = groups.get(str(payload.get("gmrepo_group1", "")).strip().lower())
+        group2 = [groups.get(g.lower()) for g in split_group_list(payload.get("gmrepo_group2"))]
+        if not group1 or not group2 or None in group2 or group1 in group2:
+            raise ValueError(f"Match GMrepo's phenotypes to groups in '{column}': one reference group and at least "
+                             f"one different group to compare. Groups: {', '.join(columns[column])}.")
+        settings.update(gmrepo_markers=markers, gmrepo_group1=group1, gmrepo_group2=group2)
+    target = _comparison_dir(run_id)
+    target.mkdir(parents=True, exist_ok=True)
+    job = {"status": "running", "started_at": utc_now(), "settings": settings, "step": "Starting"}
+    (target / "job.json").write_text(json.dumps(job, indent=2), encoding="utf-8")
+    thread = threading.Thread(target=_run_comparison_update, args=(run_id, metadata, settings), daemon=True)
+    with COMPARISON_LOCK:
+        COMPARISON_JOBS[run_id] = thread
+    thread.start()
+    return comparison_state(run_id)
+
+
+def _run_comparison_update(run_id: str, metadata: Path, settings: dict[str, Any]) -> None:
+    run_dir = RUNS / run_id
+    results = run_dir / "results"
+    target = _comparison_dir(run_id)
+    job_path = target / "job.json"
+    job = _read_json(job_path, {})
+    log = (target / "job.log").open("a", encoding="utf-8")
+    log.write(f"\n--- comparison update {utc_now()} ---\n{json.dumps(settings)}\n")
+
+    def step(name: str) -> None:
+        job["step"] = name
+        job_path.write_text(json.dumps(job, indent=2), encoding="utf-8")
+        log.write(f"[{utc_now()}] {name}\n")
+        log.flush()
+
+    def call(args: list[str]) -> None:
+        completed = subprocess.run([sys.executable, *args], cwd=str(ROOT), stdout=log, stderr=subprocess.STDOUT,
+                                   stdin=subprocess.DEVNULL, timeout=3600)
+        if completed.returncode:
+            raise RuntimeError(f"{Path(args[0]).name} failed (exit {completed.returncode}); see comparisons/job.log")
+
+    params = _read_json(run_dir / "params.json", {})
+    group_summary = results / "statistics" / "group_summary"
+    staging = results / "statistics" / "group_summary.updating"
+    backup = results / f"report_backup_{datetime.now():%Y%m%d-%H%M%S}"
+    report_files = ["gut_microbiome_report.html", "gut_microbiome_report_portable.html", "gut_microbiome_report.json"]
+    swapped = False
+    try:
+        if staging.exists():
+            shutil.rmtree(staging)  # an unfinished staging folder from an earlier, interrupted update
+        staging.mkdir(parents=True)
+        args = [str(ROOT / "bin" / "gmp_group_summary.py"), "--results", str(results), "--metadata", str(metadata),
+                "--group-column", settings["group_column"], "--output-dir", str(staging),
+                "--min-16s-reads", str(params.get("group_summary_min_16s_reads", 1000)),
+                "--min-target-reads", str(params.get("group_summary_min_target_reads", 1000)),
+                "--seed", str(params.get("statistics_seed", 17)),
+                "--permutations", str(params.get("statistics_permutations", 999))]
+        if settings.get("gmrepo_markers"):
+            snapshot = Path(settings["gmrepo_markers"])
+            (staging / "gmrepo_snapshot").mkdir()
+            for source in (snapshot, snapshot.with_suffix(".json")):
+                shutil.copy2(source, staging / "gmrepo_snapshot" / source.name)
+            args += ["--gmrepo-markers", str(staging / "gmrepo_snapshot" / snapshot.name),
+                     "--gmrepo-group1", settings["gmrepo_group1"], "--gmrepo-group2", ",".join(settings["gmrepo_group2"])]
+        step("Summarising study groups and GMrepo markers")
+        call(args)
+        step("Saving the previous version")
+        backup.mkdir()
+        for name in report_files:
+            if (results / name).is_file():
+                shutil.copy2(results / name, backup / name)
+        if group_summary.exists():
+            shutil.move(str(group_summary), str(backup / "group_summary"))
+        shutil.move(str(staging), str(group_summary))
+        swapped = True
+        step("Rebuilding the report")
+        call([str(ROOT / "bin" / "gmp_report.py"), "--results", str(results),
+              "--output", str(results / "gut_microbiome_report.json"),
+              "--html", str(results / "gut_microbiome_report.html"),
+              "--portable-html", str(results / "gut_microbiome_report_portable.html")])
+        job.update(status="completed", finished_at=utc_now(), backup=backup.name, step="Done")
+        history = _read_json(target / "history.json", [])
+        history.append({"finished_at": job["finished_at"], "settings": settings, "backup": backup.name})
+        (target / "history.json").write_text(json.dumps(history, indent=2), encoding="utf-8")
+        saved = _read_json(target / "settings.json", {})
+        saved.update(settings)
+        (target / "settings.json").write_text(json.dumps(saved, indent=2), encoding="utf-8")
+    except Exception as exc:  # restore the previous version if the new one was already in place
+        log.write(traceback.format_exc())
+        if swapped:
+            try:
+                shutil.rmtree(group_summary, ignore_errors=True)
+                if (backup / "group_summary").exists():
+                    shutil.copytree(backup / "group_summary", group_summary)
+                for name in report_files:
+                    if (backup / name).is_file():
+                        shutil.copy2(backup / name, results / name)
+            except Exception:
+                log.write(traceback.format_exc())
+        elif not group_summary.exists() and (backup / "group_summary").exists():
+            shutil.move(str(backup / "group_summary"), str(group_summary))
+        shutil.rmtree(staging, ignore_errors=True)
+        job.update(status="failed", finished_at=utc_now(), error=str(exc))
+    finally:
+        job_path.write_text(json.dumps(job, indent=2), encoding="utf-8")
+        log.close()
+
+
+def gmrepo():
+    return _load_bin_module("gmp_gmrepo")
+
+
+def gmrepo_state(refresh: bool = False) -> dict[str, Any]:
+    """Installed GMrepo snapshots plus GMrepo's list of comparisons (cached for a week)."""
+    module = gmrepo()
+    comparisons: list[dict] = []
+    error = ""
+    try:
+        fresh = GMREPO_CACHE.is_file() and time.time() - GMREPO_CACHE.stat().st_mtime < 7 * 86400
+        if fresh and not refresh:
+            comparisons = json.loads(GMREPO_CACHE.read_text(encoding="utf-8"))
+        else:
+            comparisons = module.list_comparisons()
+            GMREPO_CACHE.parent.mkdir(parents=True, exist_ok=True)
+            GMREPO_CACHE.write_text(json.dumps(comparisons), encoding="utf-8")
+    except Exception as exc:  # GMrepo unreachable: installed snapshots still work.
+        error = f"GMrepo could not be reached ({exc}). Installed comparisons can still be used."
+        if GMREPO_CACHE.is_file():
+            comparisons = json.loads(GMREPO_CACHE.read_text(encoding="utf-8"))
+    installed = [{"path": s["path"], "mesh_id1": s["phenotype1"]["mesh_id"], "term1": s["phenotype1"]["term"],
+                  "mesh_id2": s["phenotype2"]["mesh_id"], "term2": s["phenotype2"]["term"],
+                  "fetched_at_utc": s.get("fetched_at_utc"), "rows": s.get("rows"),
+                  "projects": s.get("projects")} for s in module.installed_snapshots()]
+    return {"installed": installed, "comparisons": comparisons, "error": error, "citation": module.CITATION}
+
+
+def fetch_gmrepo(payload: dict[str, Any]) -> dict[str, Any]:
+    mesh1, mesh2 = str(payload.get("mesh_id1", "")).strip(), str(payload.get("mesh_id2", "")).strip()
+    module = gmrepo()
+    known = {(c["mesh_id1"], c["mesh_id2"]) for c in gmrepo_state()["comparisons"]}
+    if known and (mesh1, mesh2) not in known:
+        raise ValueError("That pair is not a GMrepo phenotype comparison with marker taxa.")
+    module.fetch_comparison(mesh1, mesh2)
+    return gmrepo_state()
+
+
+def selected_databases(payload: dict[str, Any]) -> dict[str, str]:
+    """Family -> catalogue classifier id chosen in Studio (blank families are not used)."""
+    raw = payload.get("taxonomy_databases") or {}
+    if not isinstance(raw, dict):
+        return {}
+    families = classifiers().FAMILIES
+    return {family: str(value).strip() for family, value in raw.items()
+            if family in families and str(value or "").strip()}
+
+
 def _bam_reader():
     """Load bin/gmp_bam_reader.py (standard library only) without changing sys.path."""
     import importlib.util
@@ -527,6 +931,18 @@ def apply_automatic_defaults(payload: dict[str, Any]) -> tuple[dict[str, Any], d
     overrides: dict[str, Any] = {}
     mode = canonical_analysis_mode(effective.get("analysis_mode"))
     classifier = ROOT / "references" / "silva_classifier.qza"
+    if mode in {"generic_16s", COMBINED_PANEL_MODE}:
+        # Databases picked in Studio fill their classifier path unless an expert path was typed.
+        module = classifiers()
+        for family, classifier_id in selected_databases(effective).items():
+            param = module.FAMILIES[family]["param"]
+            typed = str(effective.get(param, "")).strip()
+            # A typed path that is itself a catalogue file (for example a restored draft) yields to the picker.
+            if classifier_id in module.BY_ID and (not typed or module.classifier_for_path(native_path(typed))):
+                path = module.path_for(classifier_id)
+                if path.is_file():
+                    effective[param] = str(path)
+                    overrides[param] = str(path)
     if mode in {"generic_16s", COMBINED_PANEL_MODE} and not str(effective.get("silva_classifier", "")).strip() and classifier.is_file():
         effective["silva_classifier"] = str(classifier)
         overrides["silva_classifier"] = str(classifier)
@@ -623,11 +1039,56 @@ def validate_payload(payload: dict[str, Any], check_files: bool = True) -> dict[
         groups = {row["group"] for row in metadata if row["group"]}
         if len(groups) < 2:
             warnings.append("Add at least two metadata groups for comparative statistics, or disable metadata.")
+    gmrepo_markers = str(payload.get("gmrepo_markers", "") or "").strip()
+    if gmrepo_markers:
+        group1 = str(payload.get("gmrepo_group1", "") or "").strip()
+        group2 = split_group_list(payload.get("gmrepo_group2"))
+        study_groups = {re.sub(r"\s+", " ", row["group"].strip()).lower() for row in metadata if row.get("group")}
+        if not payload.get("metadata_enabled"):
+            issues.append("The GMrepo marker comparison needs study metadata with groups. Enable metadata or turn the comparison off.")
+        elif not group1 or not group2 or group1.lower() in {g.lower() for g in group2}:
+            issues.append("For the GMrepo comparison, choose the reference group and at least one different group to compare with it.")
+        elif {group1.lower(), *(g.lower() for g in group2)} - study_groups:
+            missing = sorted({group1, *group2}, key=str.lower)
+            issues.append(f"GMrepo comparison groups must be study groups in your metadata; check: {', '.join(missing)}.")
+        if check_files and not native_path(gmrepo_markers).is_file():
+            issues.append("The selected GMrepo comparison is not installed. Click Fetch next to it first.")
 
     mode = canonical_analysis_mode(payload.get("analysis_mode"))
     classifier = str(payload.get("silva_classifier", "")).strip()
     if mode in {"generic_16s", COMBINED_PANEL_MODE} and not classifier:
         issues.append("SILVA classifier path is required for 16S taxonomy.")
+    if mode in {"generic_16s", COMBINED_PANEL_MODE}:
+        module = classifiers()
+        chosen = selected_databases(payload)
+        for family, classifier_id in chosen.items():
+            entry = module.BY_ID.get(classifier_id)
+            param = module.FAMILIES[family]["param"]
+            if entry is None or entry["family"] != family:
+                issues.append(f"Unknown {module.FAMILIES[family]['label']} database '{classifier_id}'.")
+                continue
+            typed = str(payload.get(param, "")).strip()
+            if (not typed or module.classifier_for_path(native_path(typed))) \
+                    and check_files and module.status(classifier_id) != "installed":
+                issues.append(f"{entry['label']} is not installed yet. Click Install next to it in "
+                              "Taxonomy databases, or choose another database.")
+            if entry["region"].startswith("V4") and mode == COMBINED_PANEL_MODE:
+                warnings.append(f"{entry['label']} is trained on the V4 region only; the Ion AmpliSeq kit "
+                                "sequences several 16S regions, so many ASVs will be unclassified.")
+            if entry["experimental"]:
+                warnings.append(f"{entry['label']} is marked experimental by QIIME 2. {entry['notes']}")
+        primary = str(payload.get("taxonomy_primary", "") or "").strip()
+        if primary:
+            primary_params = {"silva": "silva_classifier", "gtdb_ssu": "gtdb_ssu_classifier",
+                              "greengenes2": "greengenes2_classifier", "ncbi_refseq_16s": "ncbi_16s_classifier"}
+            if primary != "consensus" and primary not in primary_params:
+                issues.append(f"Unknown main taxonomy database '{primary}'.")
+            elif primary != "consensus" and not (str(payload.get(primary_params[primary], "")).strip()
+                                                 or primary in chosen):
+                issues.append("The main taxonomy database must also be selected under Taxonomy databases.")
+            elif primary == "consensus" and len(
+                    {f for f, p in primary_params.items() if f in chosen or str(payload.get(p, "")).strip()}) < 2:
+                warnings.append("Consensus taxonomy needs at least two databases; with SILVA alone it equals SILVA.")
     if mode == COMBINED_PANEL_MODE:
         has_raw_target_reads = any(row.get("marker_type") == "target_species" for row in rows)
         target_strategy = str(payload.get("ion_target_strategy", "vendor")).strip() or "vendor"
@@ -780,7 +1241,7 @@ def create_params(payload: dict[str, Any], run_dir: Path) -> dict[str, Any]:
         "silva_classifier", "gtdb_ssu_classifier", "greengenes2_classifier", "ncbi_16s_classifier",
         "primer_forward", "primer_reverse", "amplicon_denoiser", "ion_target_strategy", "ion_target_results",
         "ion_target_reference", "ion_target_reference_metadata", "ion_target_function_database",
-        "statistics_group_column",
+        "statistics_group_column", "gmrepo_markers", "gmrepo_group1", "gmrepo_group2",
         "diversity_alpha_view", "diversity_beta_view",
         "mock_expected_composition", "ancombc2_reference_level", "ancombc2_contrasts",
     ]
@@ -794,7 +1255,36 @@ def create_params(payload: dict[str, Any], run_dir: Path) -> dict[str, Any]:
     for key in optional + flags + numbers:
         if key in payload and payload[key] not in (None, ""):
             params[key] = payload[key]
+    if params["analysis_mode"] in {"generic_16s", COMBINED_PANEL_MODE}:
+        primary = str(payload.get("taxonomy_primary", "") or "").strip()
+        if primary:
+            params["taxonomy_primary"] = primary
+        module = classifiers()
+        chosen = {}
+        for family, classifier_id in selected_databases(payload).items():
+            typed = str(payload.get(module.FAMILIES[family]["param"], "")).strip()
+            # Only variants actually used (no expert path override) go into the run manifest.
+            if typed and native_path(typed).resolve() == module.path_for(classifier_id).resolve():
+                chosen[family] = classifier_id
+        if chosen:
+            # Record release, source and checksum of exactly the variants this run uses.
+            manifest_loader = _load_bin_module("gmp_database_manifest")
+            base = manifest_loader.load_manifest(ROOT / "config" / "databases.yml")
+            params["database_manifest"] = str(classifiers().write_manifest(base, chosen, run_dir / "databases.yml"))
     return params
+
+
+def _load_bin_module(name: str):
+    import importlib.util
+    sys.path.insert(0, str(ROOT / "bin"))  # gmp_database_manifest imports gmp_modes
+    try:
+        spec = importlib.util.spec_from_file_location(name, ROOT / "bin" / f"{name}.py")
+        module = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        sys.path.remove(str(ROOT / "bin"))
 
 
 def state_path(run_id: str) -> Path:
@@ -1954,7 +2444,13 @@ class StudioHandler(BaseHTTPRequestHandler):
                         "database_manifest": str(ROOT / "config" / "databases.yml"),
                         "memory_low": "4 GB", "memory_medium": "16 GB", "memory_high": "20 GB",
                     },
+                    "databases": database_catalogue(),
                 })
+            elif path == "/api/databases":
+                self.send_json(database_catalogue())
+            elif path == "/api/gmrepo":
+                refresh = urllib.parse.parse_qs(parsed.query).get("refresh", [""])[0] == "1"
+                self.send_json(gmrepo_state(refresh))
             elif path == "/api/runs":
                 self.send_json({"runs": list_runs()})
             elif path == "/api/trash":
@@ -1967,6 +2463,8 @@ class StudioHandler(BaseHTTPRequestHandler):
             elif re.fullmatch(r"/api/runs/[A-Za-z0-9._-]+/recovery", path):
                 run_id = path.split("/")[-2]
                 self.send_json(recovery_state(run_id))
+            elif re.fullmatch(r"/api/runs/[A-Za-z0-9._-]+/comparisons", path):
+                self.send_json(comparison_state(path.split("/")[-2]))
             elif re.fullmatch(r"/api/runs/[A-Za-z0-9._-]+", path):
                 run_id = path.rsplit("/", 1)[-1]
                 self.send_json(enriched_state(run_id))
@@ -2013,6 +2511,16 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self.send_json(detect_primers(payload))
             elif parsed.path == "/api/downloads":
                 self.send_json(launch_accession_download(payload), 201)
+            elif parsed.path == "/api/gmrepo/fetch":
+                self.send_json(fetch_gmrepo(payload), 201)
+            elif parsed.path == "/api/gmrepo/suggest":
+                self.send_json(gmrepo_suggest(payload))
+            elif re.fullmatch(r"/api/runs/[A-Za-z0-9._-]+/comparisons", parsed.path):
+                self.send_json(launch_comparison_update(parsed.path.split("/")[-2], payload), 202)
+            elif re.fullmatch(r"/api/runs/[A-Za-z0-9._-]+/comparisons/metadata", parsed.path):
+                self.send_json(import_run_metadata(parsed.path.split("/")[-3], payload))
+            elif parsed.path == "/api/databases/install":
+                self.send_json(launch_database_install(payload), 201)
             elif parsed.path == "/api/runs":
                 self.send_json(launch_run(payload), 201)
             elif re.fullmatch(r"/api/runs/[A-Za-z0-9._-]+/resume", parsed.path):
