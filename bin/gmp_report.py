@@ -625,7 +625,21 @@ def _ion_target_evidence(report: dict, target_mapping_items: list, target_refere
     sample_labels = ion.get("heatmap_samples", [])
     heatmap_header = "".join(f"<th>{_esc(sample)}</th>" for sample in sample_labels)
     heatmap_group_row = ""
+    pooled_note = ""
+    # Pooled group columns: mean within-library abundance per study group, shown before the samples.
+    pooled: list[tuple[str, list[str]]] = []
     if ion.get("sample_groups"):
+        colors = ion.get("group_colors") or {}
+        library_group = {library: ion["sample_groups"].get(sample, "") or "No group"
+                         for library, sample in zip(libraries, sample_labels)}
+        target_section = (_study_groups(report).get("sections") or {}).get("target_species") or {}
+        assessable = set(target_section.get("assessable") or [])
+        min_reads = target_section.get("min_panel_reads")
+        for group in list(ion.get("group_order") or []) + ["No group"]:
+            members = [library for library in libraries if library_group.get(library) == group
+                       and (not assessable or library in assessable)]
+            if members and group != "No group":
+                pooled.append((group, members))
         spans: list[list] = []
         for sample in sample_labels:
             group = ion["sample_groups"].get(sample, "") or "No group"
@@ -633,24 +647,36 @@ def _ion_target_evidence(report: dict, target_mapping_items: list, target_refere
                 spans[-1][1] += 1
             else:
                 spans.append([group, 1])
-        colors = ion.get("group_colors") or {}
-        heatmap_group_row = "<tr><th>Study group</th>" + "".join(
-            f'<th colspan="{count}" class="group-band-cell"><span style="background:{html.escape(str(colors.get(group, "#888888")), quote=True)}">'
-            f'{_esc(group)} (n={count})</span></th>'
-            for group, count in spans
-        ) + "</tr>"
+
+        def band(group: str, text: str, span: int = 1) -> str:
+            return (f'<th colspan="{span}" class="group-band-cell"><span style="background:'
+                    f'{html.escape(str(colors.get(group, "#888888")), quote=True)}">{_esc(text)}</span></th>')
+        heatmap_group_row = ("<tr><th>Study group</th>" + "".join(band(group, group) for group, _ in pooled)
+                             + "".join(band(group, f"{group} (n={count})", count) for group, count in spans) + "</tr>")
+        heatmap_header = "".join(f'<th class="pooled-col{" pooled-last" if index == len(pooled) - 1 else ""}" title="Group mean over {len(members)} libraries">mean, n={len(members)}</th>'
+                                 for index, (_, members) in enumerate(pooled)) + heatmap_header
+        if pooled:
+            pooled_note = (" The first columns pool each study group: the mean within-library abundance over its "
+                           + (f"libraries with at least {min_reads:,} panel reads (the same libraries as the group summary), "
+                              if assessable and isinstance(min_reads, (int, float)) else "libraries, ")
+                           + "so low-depth libraries do not count as absence.")
+
+    def heat_cell(value: float, title: str, extra: str = "") -> str:
+        alpha = 0.04 if value <= 0 else min(0.95, 0.16 + (value ** 0.25) * 0.78)
+        label = f"{value * 100:.2f}%" if value >= 0.0001 else ("<0.01%" if value > 0 else "—")
+        return f'<td{extra} style="background:rgba(13,91,72,{alpha:.3f})" title="{title}: {value * 100:.5f}%">{label}</td>'
+
     heatmap_rows = []
     for row in top:
         normalized = row.get("normalized", {})
-        cells = []
-        for library in libraries:
-            value = _number(normalized.get(library))
-            alpha = 0.04 if value <= 0 else min(0.95, 0.16 + (value ** 0.25) * 0.78)
-            label = f"{value * 100:.2f}%" if value >= 0.0001 else ("<0.01%" if value > 0 else "—")
-            cells.append(
-                f'<td style="background:rgba(13,91,72,{alpha:.3f})" title="{_esc(row.get("species"))} · {_esc(_clean_library_sample(library))}: {value * 100:.5f}%">{label}</td>'
-            )
-        heatmap_rows.append(f'<tr><th><em>{_esc(row.get("species"))}</em></th>{"".join(cells)}</tr>')
+        species = _esc(row.get("species"))
+        cells = [heat_cell(sum(_number(normalized.get(library)) for library in members) / len(members),
+                           f"{species} · {_esc(group)} group mean of {len(members)} libraries",
+                           f' class="pooled-col{" pooled-last" if index == len(pooled) - 1 else ""}"')
+                 for index, (group, members) in enumerate(pooled)]
+        cells += [heat_cell(_number(normalized.get(library)), f"{species} · {_esc(_clean_library_sample(library))}")
+                  for library in libraries]
+        heatmap_rows.append(f'<tr><th><em>{species}</em></th>{"".join(cells)}</tr>')
     # Colour key using the same mapping as the cells (alpha grows with the fourth root of abundance).
     heatmap_scale = '<div class="heat-scale"><strong>Colour scale</strong><em>within-library abundance</em>' + "".join(
         f'<span><i style="background:rgba(13,91,72,{(0.04 if value <= 0 else min(0.95, 0.16 + (value ** 0.25) * 0.78)):.3f})"></i>{label}</span>'
@@ -709,7 +735,7 @@ def _ion_target_evidence(report: dict, target_mapping_items: list, target_refere
     <div class="evidence-note"><strong>Evidence definition</strong><span>Counts are reads aligned to the competitive reference and aggregated across all scaffolds assigned to a panel species. A non-zero count is read support, not a vendor-calibrated clinical detection call.</span></div>
     <section aria-labelledby="target-ranking"><div class="section-heading"><div><span class="section-kicker">Absolute evidence</span><h2 id="target-ranking">Leading target-species read counts</h2></div><a class="text-link" href="ion/target_species/target_species/target_species_raw_counts.tsv">Download raw matrix →</a></div><article class="panel target-bars">{bars}</article></section>
     <section aria-labelledby="target-heatmap"><div class="section-heading"><div><span class="section-kicker">Within-library composition</span><h2 id="target-heatmap">Target Species abundance heatmap</h2></div><a class="text-link" href="ion/target_species/target_species/target_species_wide.tsv">Download normalized matrix →</a></div>
-    <div class="table-wrap target-heatmap-wrap"><table class="target-heatmap"><thead>{heatmap_group_row}<tr><th>Species</th>{heatmap_header}</tr></thead><tbody>{''.join(heatmap_rows)}</tbody></table></div>{heatmap_scale}<p class="note">The heatmap shows the twelve targets with the greatest total raw-read support. Values are normalized within reportable panel mappings for each T-pool library.</p></section>
+    <div class="table-wrap target-heatmap-wrap"><table class="target-heatmap"><thead>{heatmap_group_row}<tr><th>Species</th>{heatmap_header}</tr></thead><tbody>{''.join(heatmap_rows)}</tbody></table></div>{heatmap_scale}<p class="note">The heatmap shows the twelve targets with the greatest total raw-read support. Values are normalized within reportable panel mappings for each T-pool library.{pooled_note}</p></section>
     <section aria-labelledby="target-associations"><div class="section-heading"><div><span class="section-kicker">Research interpretation</span><h2 id="target-associations">Target-species roles and reported research associations</h2></div><span class="badge warn">RESEARCH USE ONLY</span></div>
     <div class="alert warning"><strong>Detection does not establish a disease or healthy state.</strong> These entries summarize organism roles and reported research contexts. They do not provide diagnosis, causality, treatment selection or individual risk. Strain, anatomical site, abundance, controls, medications and study design must be considered.</div>
     <div class="context-tools"><label for="target-context-sample">Sample</label><select id="target-context-sample">{sample_options}</select><label for="target-context-filter">Search the panel</label><input id="target-context-filter" type="search" placeholder="Species, role, condition or evidence type"><label class="context-check"><input id="target-context-detected" type="checkbox"> Show detected species only</label></div>
@@ -1336,7 +1362,7 @@ main.suite-main{{max-width:none;width:100%;margin:0;padding:2.4rem 2.65rem 4rem;
 section{{margin:2.25rem 0}}h2{{color:var(--brand2);font:600 1.58rem/1.2 Georgia,"Times New Roman",serif;margin:0 0 .85rem;letter-spacing:-.015em}}h3{{margin:.1rem 0 1rem;color:var(--brand2);text-transform:none}}.panel{{padding:1.3rem;margin:1rem 0}}.section-heading{{display:flex;align-items:end;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-bottom:.75rem}}.section-heading h2{{margin:.18rem 0 0}}.section-kicker{{color:var(--rust);font-size:.72rem;font-weight:800;letter-spacing:.14em;text-transform:uppercase}}.text-link{{font-weight:700;text-decoration:none}}
 .qc-table th:nth-child(1){{min-width:185px}}.qc-table th:nth-child(2){{min-width:160px}}.read-cell>span:first-child{{font-variant-numeric:tabular-nums}}.qcbar-track{{display:block;width:100%;height:5px;margin-top:6px;background:#e5ece8;border-radius:5px;overflow:hidden}}.qcbar-track span{{display:block;height:100%;background:var(--brand);border-radius:5px}}
 .target-bars{{padding:1rem 1.2rem}}.target-bar-row{{display:grid;grid-template-columns:minmax(210px,1.1fr) minmax(180px,2fr) 95px;align-items:center;gap:1rem;padding:.55rem 0;border-bottom:1px solid #edf0ee}}.target-bar-row:last-child{{border-bottom:0}}.target-bar-row>div:first-child span{{display:block;color:var(--muted);font-size:.72rem}}.target-bar-row>strong{{font-variant-numeric:tabular-nums;text-align:right}}.target-bar-track{{height:10px;border-radius:999px;background:#e7ece9;overflow:hidden}}.target-bar-track span{{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,var(--brand),#46a181)}}
-.target-heatmap-wrap{{max-height:720px}}.target-heatmap{{min-width:1050px;font-size:.72rem}}.target-heatmap th:first-child{{position:sticky;left:0;z-index:2;min-width:190px;background:#edf5f1}}.target-heatmap thead th{{position:sticky;top:0;z-index:3;writing-mode:vertical-rl;transform:rotate(180deg);height:86px;min-width:56px;text-align:left}}.target-heatmap thead th:first-child{{writing-mode:horizontal-tb;transform:none;height:auto}}.target-heatmap td{{padding:.45rem .28rem;text-align:center;font-variant-numeric:tabular-nums;color:#17322b;border:1px solid white}}.paired-table td:nth-child(2),.paired-table td:nth-child(3),.paired-table td:nth-child(4){{font-variant-numeric:tabular-nums}}
+.target-heatmap-wrap{{max-height:720px}}.target-heatmap{{min-width:1050px;font-size:.72rem}}.target-heatmap th:first-child{{position:sticky;left:0;z-index:2;min-width:190px;background:#edf5f1}}.target-heatmap thead th{{position:sticky;top:0;z-index:3;writing-mode:vertical-rl;transform:rotate(180deg);height:86px;min-width:56px;text-align:left;white-space:nowrap}}.target-heatmap .pooled-col{{font-weight:700;min-width:64px}}.target-heatmap td.pooled-col{{color:#0b2a22}}.target-heatmap .pooled-last{{border-right:3px solid #20302d!important}}.target-heatmap thead th:first-child{{writing-mode:horizontal-tb;transform:none;height:auto}}.target-heatmap td{{padding:.45rem .28rem;text-align:center;font-variant-numeric:tabular-nums;color:#17322b;border:1px solid white}}.paired-table td:nth-child(2),.paired-table td:nth-child(3),.paired-table td:nth-child(4){{font-variant-numeric:tabular-nums}}
 .context-tools{{display:flex;gap:.75rem;align-items:center;flex-wrap:wrap;margin:1rem 0}}.context-tools>label{{font-weight:700}}.context-tools input[type=search],.context-tools select{{padding:.72rem .85rem;border:1px solid var(--line);border-radius:8px;background:white;font:inherit}}.context-tools input[type=search]{{flex:1;min-width:260px}}.context-tools select{{min-width:220px}}.context-check{{display:flex;align-items:center;gap:.45rem}}.context-evidence-summary{{font-variant-numeric:tabular-nums}}.target-context-wrap{{max-height:820px}}.target-context-table{{min-width:1800px;font-size:.79rem}}.target-context-table thead th{{position:sticky;top:0;z-index:2}}.target-context-table td:first-child{{min-width:165px}}.target-context-table td:nth-child(2){{min-width:170px}}.target-context-table td:nth-child(3){{min-width:220px}}.target-context-table td:nth-child(4){{min-width:300px}}.target-context-table td:nth-child(5){{min-width:180px}}.target-context-table td:nth-child(6){{min-width:300px}}.target-context-table td:nth-child(7){{min-width:300px}}.target-context-table tr.context-hidden{{display:none}}.reference-stack{{display:grid;gap:.55rem}}.reference-paper{{display:block;padding:.55rem .65rem;border:1px solid var(--line);border-radius:8px;background:#f4faf7;text-decoration:none;line-height:1.35}}.reference-paper strong,.reference-paper span{{display:block}}.reference-paper span{{margin-top:.22rem;color:var(--muted);font-size:.72rem}}.reference-search{{font-weight:700;text-decoration:none}}
 .alert{{padding:1.05rem 1.15rem;border-left:5px solid}}.alert ul{{margin:.5rem 0 0;padding-left:1.3rem}}.alert.warning{{border-left-color:#e39a23;background:#fffaf0}}.alert.success{{border-left-color:var(--ok);background:#f1fbf6}}
 table{{border-collapse:separate;border-spacing:0;width:100%;background:white}}th,td{{padding:.78rem .9rem;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;overflow-wrap:anywhere}}th{{color:var(--muted);font-weight:700}}thead th{{position:sticky;top:0;z-index:1;background:#e9eef4;color:var(--brand2)}}tbody tr:nth-child(even) td{{background:#fbfcfd}}tbody tr:hover td{{background:#f3f8f7}}
