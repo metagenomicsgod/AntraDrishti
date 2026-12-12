@@ -30,7 +30,11 @@ ALIASES = {
               "arm", "treatment group", "study group", "study arm", "group name", "sample group", "patient group",
               "patient category", "disease group", "clinical group", "subject group", "cohort group",
               "classification", "clinical status", "infection status", "tb status", "study category"},
-    "subject_id": {"subject", "subject id", "patient", "patient id", "participant", "participant id", "individual", "biological sample"},
+    "subject_id": {"subject", "subject id", "patient", "patient id", "participant", "participant id", "individual", "biological sample",
+                   "host subject id"},
+    # Public-archive run accession (SRA/ENA/DDBJ: SRR, ERR, DRR); files downloaded from the archives are named by it.
+    # A column headed just "Run" is recognised as this when its values are run accessions.
+    "run_accession": {"run accession", "sra run", "sra run accession", "ena run", "ena run accession", "srr", "run acc"},
     "timepoint": {"timepoint", "time point", "visit", "visit number", "sampling time", "collection time"},
     "control_type": {"control type", "control", "material type", "sample type"},
     "disease_stage": {"disease stage", "stage", "disease status", "diagnosis"},
@@ -151,12 +155,20 @@ def _canonical_header(value: str) -> str | None:
     return None
 
 
+RUN_ACCESSION = re.compile(r"[SED]RR\d{5,}", re.IGNORECASE)
+
+
+def run_accession_from_path(path: str) -> str:
+    match = re.search(r"(?<![A-Za-z0-9])([SED]RR\d{5,})(?!\d)", Path(path.replace("\\", "/")).name, re.IGNORECASE)
+    return match.group(1).upper() if match else ""
+
+
 def _header_score(rows: list[list[str]]) -> tuple[int, int]:
     best = (0, 0)
     for index, row in enumerate(rows[:25]):
         mapped = {_canonical_header(cell) for cell in row}
         score = len(mapped - {None})
-        if "sample_id" in mapped or "barcode" in mapped:
+        if "sample_id" in mapped or "barcode" in mapped or "run_accession" in mapped:
             score += 3
         if score > best[0]:
             best = (score, index)
@@ -180,6 +192,13 @@ def _parse_table_full(path: Path) -> dict[str, Any]:
         raise ValueError("Could not identify a Sample or Barcode column in the metadata sheet.")
     header = rows[header_index]
     mapped = [_canonical_header(cell) for cell in header]
+    # SRA run tables head the accession column "Run": a run accession there, not a sequencing-batch label.
+    body = rows[header_index + 1:]
+    for index, field in enumerate(mapped):
+        if field == "sequencing_run":
+            values = [row[index].strip() for row in body if index < len(row) and row[index].strip()]
+            if values and sum(bool(RUN_ACCESSION.fullmatch(value)) for value in values) >= 0.8 * len(values):
+                mapped[index] = "run_accession"
     # When two columns map to the same field (e.g. "Sample ID" and "Sample Name"),
     # the first one is used and the later one is left unchanged, instead of the
     # later column silently overwriting the identifier.
@@ -197,7 +216,7 @@ def _parse_table_full(path: Path) -> dict[str, Any]:
         for index, field in enumerate(mapped):
             if field and index < len(values) and str(values[index]).strip():
                 record[field] = str(values[index]).strip()
-        if record.get("sample_id") or record.get("barcode"):
+        if record.get("sample_id") or record.get("barcode") or record.get("run_accession"):
             record["_columns"] = {
                 name: str(values[index]).strip() if index < len(values) else ""
                 for index, name in enumerate(headers) if name
@@ -212,12 +231,17 @@ def _parse_table_full(path: Path) -> dict[str, Any]:
 
 
 # Columns that can never be a study group: identifiers, barcodes, numbers, dates and free text.
-NON_GROUP_FIELDS = {"sample_id", "barcode", "subject_id", "age", "bmi", "collection_date", "notes",
+NON_GROUP_FIELDS = {"sample_id", "barcode", "run_accession", "subject_id", "age", "bmi", "collection_date", "notes",
                     "marker_type", "control_type", "sequencing_run", "storage_temperature"}
 
 
 def _looks_numeric(value: str) -> bool:
     return bool(re.fullmatch(r"[-+]?\d+(?:[.,]\d+)?(?:\s*(?:pm|nm|ng/?ul|ng|ul|%|x|years?|yrs?))?", value.strip().lower()))
+
+
+def _looks_like_date(value: str) -> bool:
+    text = value.strip()
+    return bool(re.fullmatch(r"\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[T ][\d:.]+Z?)?|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}", text))
 
 
 def group_column_candidates(parsed: dict[str, Any]) -> list[dict[str, Any]]:
@@ -248,7 +272,7 @@ def group_column_candidates(parsed: dict[str, Any]) -> list[dict[str, Any]]:
             members.setdefault(label, set()).add(normalized(sample))
         counts = {label: len(samples) for label, samples in members.items()}
         distinct = len(counts)
-        numeric = sum(_looks_numeric(value) for value in filled) / len(filled)
+        numeric = sum(_looks_numeric(value) or _looks_like_date(value) for value in filled) / len(filled)
         repeated = sum(count for count in counts.values() if count >= 2) / max(sum(counts.values()), 1)
         if not 2 <= distinct <= 12 or numeric > 0.5 or repeated < 0.6:
             continue
@@ -370,6 +394,7 @@ def import_metadata(path: Path, sequence_files: list[dict[str, Any]], analysis_m
     by_barcode: dict[str, list[int]] = {}
     by_run_barcode: dict[tuple[str, str], list[int]] = {}
     by_sample: dict[str, list[int]] = {}
+    by_accession: dict[str, list[int]] = {}
     updated = [dict(item) for item in sequence_files]
     for index, item in enumerate(updated):
         path_value = str(item.get("path", ""))
@@ -381,6 +406,9 @@ def import_metadata(path: Path, sequence_files: list[dict[str, Any]], analysis_m
         existing = normalized(item.get("sample_id"))
         if existing:
             by_sample.setdefault(existing, []).append(index)
+        accession = run_accession_from_path(path_value) or run_accession_from_path(str(item.get("sample_id", "")))
+        if accession:
+            by_accession.setdefault(accession, []).append(index)
 
     metadata_by_id: dict[str, dict[str, str]] = {}
     matched_files: set[int] = set()
@@ -389,13 +417,17 @@ def import_metadata(path: Path, sequence_files: list[dict[str, Any]], analysis_m
     inferred_pools = 0
     unmatched_rows: list[str] = []
     for source in source_rows:
-        label = source.get("sample_id", "") or f"barcode-{_barcode(source.get('barcode'))}"
+        accession = str(source.get("run_accession", "")).strip().upper()
+        label = source.get("sample_id", "") or accession or f"barcode-{_barcode(source.get('barcode'))}"
         sample_id, subject, inferred_group, inferred, label_marker = _label_parts(
             label, analysis_mode == COMBINED_PANEL_MODE
         )
         barcode = _barcode(source.get("barcode"))
         source_run = normalized(source.get("sequencing_run", ""))
-        if barcode:
+        if accession and by_accession.get(accession):
+            # Files from SRA/ENA are named by run accession; the sheet's sample name replaces it.
+            indexes = by_accession[accession]
+        elif barcode:
             barcode_indexes = by_barcode.get(barcode, [])
             indexes = by_run_barcode.get((source_run, barcode), []) if source_run else barcode_indexes
             # Preserve compatibility with simple one-run sheets. A run label
@@ -417,6 +449,9 @@ def import_metadata(path: Path, sequence_files: list[dict[str, Any]], analysis_m
         record["control_type"] = control_value(record["control_type"])
         if label != sample_id and not record["notes"] and not label_marker:
             record["notes"] = f"Imported label: {label}"
+        if accession and accession != sample_id.upper():
+            # Keep the archive accession with the sample for provenance.
+            record["notes"] = (record["notes"] + " | " if record["notes"] else "") + f"Run accession: {accession}"
         existing_record = metadata_by_id.setdefault(sample_id, record)
         for key, value in record.items():
             if not value:

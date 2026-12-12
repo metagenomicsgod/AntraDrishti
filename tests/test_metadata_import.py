@@ -8,6 +8,44 @@ from studio.server import build_samplesheet
 
 
 class SmartMetadataImportTest(unittest.TestCase):
+    def test_sra_run_table_matches_files_named_by_run_accession(self):
+        # NCBI SRA Run Selector layout: "Run" holds the accession the downloaded files are named by,
+        # "Sample Name" the study's own sample label.
+        with tempfile.TemporaryDirectory() as tmp:
+            table = Path(tmp) / "SraRunTable.csv"
+            table.write_text(
+                "Run,Assay Type,baseline_sample_date,chem_administration,Collection_Date,host_subject_id,Sample Name\n"
+                "SRR100001,AMPLICON,2019-07-31T00:00:00Z,Control,31-07-2019,HC001,HC001-0\n"
+                "SRR100002,AMPLICON,2019-07-31T00:00:00Z,Control,27-01-2020,HC001,HC001-1\n"
+                "SRR100003,AMPLICON,2019-09-12T00:00:00Z,4R,12-09-2019,AL001,AL001-0\n"
+                "SRR100004,AMPLICON,2019-09-12T00:00:00Z,4R,15-02-2020,AL001,AL001-1\n",
+                encoding="utf-8")
+            files = [{"path": "E:\\data\\SRR100001.fastq.gz"}, {"path": "/data/SRR100002_1.fastq.gz"},
+                     {"path": "/data/SRR100002_2.fastq.gz"}, {"path": "/data/SRR100003.fastq.gz"},
+                     {"path": "/data/SRR100004.fastq.gz"}, {"path": "/data/SRR1000041.fastq.gz"}]
+            result = import_metadata(table, files)
+        self.assertIn("run_accession", result["columns"])
+        self.assertNotIn("sequencing_run", result["columns"])
+        self.assertEqual(result["matched_files"], 5)  # SRR1000041 is a different run
+        self.assertEqual([item.get("sample_id") for item in result["sequence_files"]],
+                         ["HC001-0", "HC001-1", "HC001-1", "AL001-0", "AL001-1", None])
+        rows = {row["sample_id"]: row for row in result["metadata"]}
+        self.assertEqual(rows["HC001-1"]["subject_id"], "HC001")
+        self.assertIn("Run accession: SRR100002", rows["HC001-1"]["notes"])
+        # A date column is never offered as a study group, even when its values repeat.
+        self.assertEqual(result["group_column"], "chem_administration")
+        self.assertNotIn("baseline_sample_date", [item["column"] for item in result["group_candidates"]])
+        self.assertEqual(rows["AL001-0"]["group"], "4R")
+
+    def test_run_column_with_batch_labels_stays_sequencing_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            table = Path(tmp) / "sheet.csv"
+            table.write_text("Sample,Run,Group\nA,chip1,Case\nB,chip1,Control\n", encoding="utf-8")
+            result = import_metadata(table, [{"path": "/d/A.fastq.gz", "sample_id": "A"},
+                                             {"path": "/d/B.fastq.gz", "sample_id": "B"}])
+        self.assertIn("sequencing_run", result["columns"])
+        self.assertEqual(result["matched_files"], 2)
+
     def test_barcode_sheet_matches_ion_fastqs_and_infers_parenthesized_group(self):
         with tempfile.TemporaryDirectory() as tmp:
             table = Path(tmp) / "mapping.csv"
