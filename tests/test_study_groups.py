@@ -109,6 +109,27 @@ class GroupSummaryTest(unittest.TestCase):
         # Control mean Bacteroides = (70 + 70) / 2 because S3 (50 reads) is excluded.
         self.assertIn("Bacteroides\t20.0000\t70.0000", genus_table)
 
+    def test_inputs_inside_symlinked_folders_are_found(self):
+        # Nextflow stages a process's output folder (PICRUSt2's picrust2/) as a symlink.
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "published"
+            self.build_results(source)
+            root = Path(tmp) / "group_inputs"
+            root.mkdir()
+            for index, folder in enumerate(sorted(p for p in source.iterdir() if p.is_dir())):
+                (root / f"input{index:02d}").mkdir()
+                try:
+                    (root / f"input{index:02d}" / folder.name).symlink_to(folder, target_is_directory=True)
+                except OSError:
+                    self.skipTest("symlinks are not available here")
+            (root / "loop").symlink_to(root, target_is_directory=True)  # a cycle must not hang the search
+            metadata = Path(tmp) / "metadata.csv"
+            write(metadata, "sample_id,group\nS1,A\nS2,A\nS3,A\nS4,B\nS5,B\n")
+            summary = groups_module.run(root, metadata, Path(tmp) / "out", "group", None, 1000, 1000, 17)
+        self.assertEqual([f["label"] for f in summary["sections"]["functions"]], ["16S MetaCyc pathways"])
+        self.assertEqual(summary["function_views"], {"picrust2": "picrust2_functional_profile.html"})
+        self.assertEqual(summary["sections"]["sixteen_s"]["status"], "AVAILABLE")
+
     def test_target_absence_is_not_counted_for_low_panel_depth(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "results"
