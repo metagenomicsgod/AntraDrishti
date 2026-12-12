@@ -104,6 +104,26 @@ class PipelineStructureTests(unittest.TestCase):
         self.assertIn("/api/health", launcher)
         self.assertIn("--foreground", launcher)
 
+    def test_windows_launchers_open_studio_as_an_app_with_desktop_icon(self):
+        windows = ROOT / "windows"
+        helper = (windows / "studio-window.ps1").read_text(encoding="utf-8")
+        self.assertIn("function Open-StudioWindow", helper)
+        self.assertIn("--app=", helper)
+        # Every launcher opens the same app window, never a bare browser tab.
+        for name in ("start-studio-native.ps1", "start-studio.ps1", "open-studio.ps1"):
+            script = (windows / name).read_text(encoding="utf-8")
+            self.assertIn("studio-window.ps1", script, name)
+            self.assertNotIn("Start-Process $url\n", script.replace("\r\n", "\n"), name)
+        shortcut = (windows / "create-desktop-shortcut.ps1").read_text(encoding="utf-8")
+        self.assertIn("--headless powershell.exe", shortcut)  # no console window on double-click
+        self.assertIn("antradrishti.ico", shortcut)
+        self.assertIn("-Stop", shortcut)
+        self.assertIn("CommonDesktopDirectory", shortcut)  # -AllUsers
+        self.assertIn("create-desktop-shortcut.ps1", (ROOT / "START_ANTRADRISHTI_STUDIO.cmd").read_text(encoding="utf-8"))
+        icon = (windows / "antradrishti.ico").read_bytes()
+        self.assertEqual(icon[:4], b"\x00\x00\x01\x00")  # ICO header
+        self.assertEqual(icon, (ROOT / "studio/static/favicon.ico").read_bytes())
+
     def test_studio_browser_reconnects_after_temporary_server_loss(self):
         app = (ROOT / "studio/static/app.js").read_text(encoding="utf-8")
         self.assertIn("Studio disconnected", app)

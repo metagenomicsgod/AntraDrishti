@@ -1,0 +1,13 @@
+{
+  "name": "AntraDrishti Studio",
+  "short_name": "AntraDrishti",
+  "description": "Gut microbiome research platform: 16S community and target-panel analysis.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#191e47",
+  "icons": [
+    {"src": "/static/icon-256.png", "sizes": "256x256", "type": "image/png", "purpose": "any"},
+    {"src": "/favicon.ico", "sizes": "16x16 32x32 48x48 64x64", "type": "image/x-icon"}
+  ]
+}

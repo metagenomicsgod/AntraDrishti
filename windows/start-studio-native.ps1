@@ -5,6 +5,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "studio-window.ps1")
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $stateDir = Join-Path $projectRoot "studio-data"
 $pidFile = Join-Path $stateDir "studio-windows.pid"
@@ -37,7 +38,7 @@ function Stop-UbuntuHostedStudio {
 Stop-UbuntuHostedStudio
 if (Test-StudioHealth) {
     Write-Host "AntraDrishti Studio is already running at $url" -ForegroundColor Green
-    if (-not $NoBrowser) { Start-Process $url }
+    if (-not $NoBrowser) { Open-StudioWindow $url }
     exit 0
 }
 
@@ -112,5 +113,5 @@ if (-not $ready) {
 Write-Host "AntraDrishti Studio is ready: $url (Windows PID $($server.Id))" -ForegroundColor Green
 Write-Host "The web interface runs on Windows; Nextflow analyses continue to run in Ubuntu/WSL."
 Write-Host "Server log: $stdoutLog"
-if (-not $NoBrowser) { Start-Process $url }
+if (-not $NoBrowser) { Open-StudioWindow $url }
 
