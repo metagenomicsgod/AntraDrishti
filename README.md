@@ -39,9 +39,26 @@ For the most reliable one-click Windows launch, double-click
 `START_ANTRADRISHTI_STUDIO.cmd` in the project folder. It applies a process-only
 PowerShell policy bypass and starts the Studio web server directly on Windows,
 avoiding WSL localhost-forwarding problems. Nextflow analyses launched from the
-interface are still dispatched to Ubuntu/WSL. The launcher opens the browser
-after the health check succeeds and keeps the window open when startup fails so
-the complete diagnostic remains visible.
+interface are still dispatched to Ubuntu/WSL. The launcher opens Studio after
+the health check succeeds and keeps the window open when startup fails so the
+complete diagnostic remains visible.
+
+On its first successful start it also puts two icons on the desktop:
+
+- **AntraDrishti Studio** starts the server if it is not running and opens Studio
+  in its own app window (Edge or Chrome app mode, AntraDrishti logo on the
+  taskbar). No terminal window appears and nothing runs in the background before
+  you click it. If Studio cannot start, a message box shows the error and the log.
+- **Stop AntraDrishti Studio** shuts the server down. Closing the Studio window
+  leaves the server running (about 40 MB) until you stop it or restart Windows.
+
+To create the icons yourself, or for every user of the computer from an
+administrator PowerShell (each user still needs Ubuntu/WSL to run analyses):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File windows\create-desktop-shortcut.ps1
+powershell -ExecutionPolicy Bypass -File windows\create-desktop-shortcut.ps1 -AllUsers
+```
 
 If Studio is healthy inside WSL but Windows cannot open `localhost`, restart it
 on the WSL network interface:

@@ -6,6 +6,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "studio-window.ps1")
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 if ($projectRoot -match '^([A-Za-z]):\\(.*)$') {
     $linuxProject = "/mnt/$($Matches[1].ToLower())/$($Matches[2].Replace('\', '/'))"
@@ -42,5 +43,5 @@ Write-Host "for everyday use start START_ANTRADRISHTI_STUDIO.cmd instead (Studio
 Write-Host ('Restart: wsl -d {0} -- bash -lc "cd ''{1}'' && ./studio/start-linux.sh --restart"' -f $Distribution, $linuxProject)
 Write-Host ('Stop:    wsl -d {0} -- bash -lc "cd ''{1}'' && ./studio/start-linux.sh --stop"' -f $Distribution, $linuxProject)
 if (-not $NoBrowser) {
-    Start-Process $url
+    Open-StudioWindow $url
 }

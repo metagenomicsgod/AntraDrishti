@@ -722,6 +722,14 @@ class StudioHttpTest(unittest.TestCase):
             self.assertIn("Pre-run data check", document)
             self.assertIn("AntraDrishti Recovery Agent", document)
             self.assertIn('id="cancel-upload"', document)
+            # App icon: linked from the page and served, so the Studio window shows the logo.
+            self.assertIn('<link rel="icon" href="/favicon.ico"', document)
+            self.assertIn('rel="manifest" href="/static/manifest.webmanifest"', document)
+            for icon_path, mime in (("/favicon.ico", "image/x-icon"), ("/static/icon-256.png", "image/png"),
+                                    ("/static/manifest.webmanifest", "application/manifest+json")):
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}{icon_path}") as response:
+                    self.assertEqual(response.headers["Content-Type"], mime)
+                    self.assertGreater(len(response.read()), 100)
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/static/app.js") as response:
                 script = response.read().decode("utf-8")
             self.assertIn("uploadState.xhr.abort()", script)

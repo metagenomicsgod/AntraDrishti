@@ -2330,6 +2330,7 @@ MIME = {
     ".csv": "text/csv; charset=utf-8", ".tsv": "text/tab-separated-values; charset=utf-8",
     ".svg": "image/svg+xml", ".png": "image/png", ".pdf": "application/pdf",
     ".zip": "application/zip", ".gz": "application/gzip", ".qzv": "application/zip",
+    ".ico": "image/x-icon", ".webmanifest": "application/manifest+json",
 }
 UPLOAD_SUFFIXES = (".fastq.gz", ".fq.gz", ".fasta.gz", ".fa.gz", ".fastq", ".fq", ".fasta", ".fa", ".bam")
 TABLE_UPLOAD_SUFFIXES = (".csv", ".tsv", ".txt", ".xlsx", ".xls")
@@ -2546,6 +2547,9 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self.send_file(safe_child(RUNS / run_id / "results", relative) or Path("__invalid__"))
             elif path in {"/", "/index.html"}:
                 self.send_file(STATIC / "index.html")
+            elif path == "/favicon.ico":
+                # Browsers (and Edge/Chrome app windows on the taskbar) ask for this path directly.
+                self.send_file(STATIC / "favicon.ico")
             elif path.startswith("/static/"):
                 self.send_file(safe_child(STATIC, path[len("/static/"):]) or Path("__invalid__"))
             else:
