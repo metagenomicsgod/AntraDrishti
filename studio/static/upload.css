@@ -183,6 +183,17 @@
   margin: 13px 0;
 }
 
+.primer-suggestion {
+  background: #fff8e8;
+  border: 1px solid #f3b759;
+  border-radius: 10px;
+  margin: 0 0 13px;
+  padding: 12px 14px;
+}
+
+.primer-suggestion[hidden] { display: none; }
+.primer-suggestion p { margin: 0 0 10px; }
+
 .page-actions,
 .run-actions {
   align-items: center;

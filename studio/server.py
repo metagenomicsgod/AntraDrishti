@@ -27,8 +27,12 @@ from typing import Any
 
 try:
     from .metadata_import import import_metadata
+    from .primer_sites import (PRIMER_CATALOGUE, amplicon_region, load_sites, primer_regex,
+                               score_present_primers, score_trimmed_sites)
 except ImportError:  # Running as ``python studio/server.py``.
     from metadata_import import import_metadata
+    from primer_sites import (PRIMER_CATALOGUE, amplicon_region, load_sites, primer_regex,
+                              score_present_primers, score_trimmed_sites)
 
 try:
     from .recovery import (
@@ -240,6 +244,109 @@ def normalized_platform(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", value.lower())
 
 
+INTERLEAVED_DIR = STATE / "interleaved"
+_INTERLEAVED_CACHE: dict[tuple[str, int, int], bool] = {}
+
+
+def _read_id(header: str) -> str:
+    token = header[1:].split()[0] if header.startswith("@") and header[1:].split() else header
+    return re.sub(r"/[12]$", "", token)
+
+
+def interleaved_fastq(path: str, pairs: int = 200) -> bool:
+    """True when a FASTQ holds both mates of each read pair one after the other."""
+    source = native_path(path)
+    if not source.name.lower().endswith((".fastq", ".fq", ".fastq.gz", ".fq.gz")):
+        return False
+    try:
+        stat = source.stat()
+    except OSError:
+        return False
+    key = (str(source), stat.st_size, stat.st_mtime_ns)
+    if key in _INTERLEAVED_CACHE:
+        return _INTERLEAVED_CACHE[key]
+    ids: list[str] = []
+    try:
+        opener = gzip.open if source.name.lower().endswith(".gz") else open
+        with opener(source, "rt", encoding="utf-8", errors="replace") as handle:
+            while len(ids) < 2 * pairs:
+                header = handle.readline()
+                if not header:
+                    break
+                handle.readline(), handle.readline(), handle.readline()
+                ids.append(_read_id(header.strip()))
+    except (OSError, EOFError):
+        return False
+    count = len(ids) - len(ids) % 2
+    result = bool(
+        count >= 20
+        and all(ids[index] == ids[index + 1] for index in range(0, count, 2))
+        and all(ids[index] != ids[index + 2] for index in range(0, count - 2, 2))
+    )
+    _INTERLEAVED_CACHE[key] = result
+    return result
+
+
+def split_interleaved_fastq(path: str) -> tuple[str, str]:
+    """Write R1/R2 copies of an interleaved FASTQ to studio-data/interleaved/ (reused when unchanged)."""
+    source = native_path(path)
+    stat = source.stat()
+    folder = INTERLEAVED_DIR / hashlib.sha1(str(source.resolve()).encode("utf-8")).hexdigest()[:12]
+    stem = strip_sequence_suffix(source.name)
+    r1, r2 = folder / f"{stem}_R1.fastq.gz", folder / f"{stem}_R2.fastq.gz"
+    marker = folder / f"{stem}.split.json"
+    expected = {"source": str(source), "bytes": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+    if marker.is_file() and r1.is_file() and r2.is_file():
+        try:
+            recorded = json.loads(marker.read_text(encoding="utf-8"))
+            if all(recorded.get(field) == value for field, value in expected.items()):
+                return str(r1), str(r2)
+        except (OSError, ValueError):
+            pass
+    folder.mkdir(parents=True, exist_ok=True)
+    part1, part2 = r1.with_name(r1.name + ".part"), r2.with_name(r2.name + ".part")
+    pairs = 0
+    opener = gzip.open if source.name.lower().endswith(".gz") else open
+    try:
+        with opener(source, "rt", encoding="utf-8", errors="replace") as handle, \
+                gzip.open(part1, "wt", compresslevel=4, encoding="utf-8") as out1, \
+                gzip.open(part2, "wt", compresslevel=4, encoding="utf-8") as out2:
+            while True:
+                first = [handle.readline() for _ in range(4)]
+                if not first[0]:
+                    break
+                second = [handle.readline() for _ in range(4)]
+                if not second[0] or not second[3]:
+                    raise ValueError(f"{source.name} ends with an unpaired read.")
+                if _read_id(first[0].strip()) != _read_id(second[0].strip()):
+                    raise ValueError(f"{source.name}: read {pairs * 2 + 1} and the next read are not mates "
+                                     f"({first[0].strip()[:40]} / {second[0].strip()[:40]}).")
+                out1.writelines(first)
+                out2.writelines(second)
+                pairs += 1
+        part1.replace(r1)
+        part2.replace(r2)
+    except BaseException:
+        part1.unlink(missing_ok=True)
+        part2.unlink(missing_ok=True)
+        raise
+    marker.write_text(json.dumps({**expected, "pairs": pairs, "r1": r1.name, "r2": r2.name,
+                                  "split_at": datetime.now(timezone.utc).isoformat()}, indent=1), encoding="utf-8")
+    return str(r1), str(r2)
+
+
+def _split_or_issue(path: str) -> tuple[tuple[str, str] | None, str]:
+    try:
+        return split_interleaved_fastq(path), ""
+    except (OSError, ValueError, EOFError) as error:
+        return None, f"{Path(path.replace(chr(92), '/')).name} holds paired reads in one file, but splitting it failed: {error}"
+
+
+def interleaved_copies(rows: list[dict[str, str]]) -> int:
+    root = str(INTERLEAVED_DIR)
+    return sum(1 for row in rows if str(row.get("r1", "")).startswith(root))
+
+
 def build_samplesheet(payload: dict[str, Any]) -> tuple[list[dict[str, str]], list[str]]:
     mode = canonical_analysis_mode(payload.get("analysis_mode"))
     read_type = str(payload.get("read_type", "short"))
@@ -288,6 +395,21 @@ def build_samplesheet(payload: dict[str, Any]) -> tuple[list[dict[str, str]], li
             if group["r1"]:
                 issues.append(f"More than one R1/single read was assigned to {sample}/{marker}.")
             group["r1"] = stored_path
+
+    # Paired reads stored in one file (both mates of each pair one after the other, as SRA
+    # tools write them) are split into R1/R2 copies in the Studio workspace; originals stay untouched.
+    if mode == "generic_16s":
+        candidates = [group for group in grouped.values() if group["r1"] and not group["r2"] and not group["bam"]
+                      and interleaved_fastq(group["r1"])]
+        if candidates:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=min(4, len(candidates))) as pool:
+                results = list(pool.map(lambda group: _split_or_issue(group["r1"]), candidates))
+            for group, (pair, problem) in zip(candidates, results):
+                if pair:
+                    group["r1"], group["r2"] = pair
+                else:
+                    issues.append(problem)
 
     rows: list[dict[str, str]] = []
     run_id = safe_slug(str(payload.get("project_name", "ANTRADRISHTI_RUN"))).upper()
@@ -368,46 +490,9 @@ def native_path(value: str) -> Path:
     return Path(value).expanduser()
 
 
-IUPAC = {
-    "A": "A", "C": "C", "G": "G", "T": "T", "M": "[AC]", "R": "[AG]",
-    "W": "[AT]", "S": "[CG]", "Y": "[CT]", "K": "[GT]", "V": "[ACG]",
-    "H": "[ACT]", "D": "[AGT]", "B": "[CGT]", "N": "[ACGT]",
-}
-PRIMER_CATALOGUE = [
-    {"name": "27F", "sequence": "AGAGTTTGATCMTGGCTCAG", "direction": "forward", "region": "V1-V9"},
-    {"name": "338F", "sequence": "ACTCCTACGGGAGGCAGCAG", "direction": "forward", "region": "V3-V4"},
-    {"name": "341F", "sequence": "CCTACGGGNGGCWGCAG", "direction": "forward", "region": "V3-V4"},
-    {"name": "515F", "sequence": "GTGYCAGCMGCCGCGGTAA", "direction": "forward", "region": "V4"},
-    {"name": "785R", "sequence": "GACTACHVGGGTATCTAATCC", "direction": "reverse", "region": "V3-V4"},
-    {"name": "806R", "sequence": "GGACTACHVGGGTWTCTAAT", "direction": "reverse", "region": "V4"},
-    {"name": "1492R", "sequence": "TACGGYTACCTTGTTACGACTT", "direction": "reverse", "region": "V1-V9"},
-]
-
-
-def primer_regex(sequence: str) -> re.Pattern[str]:
-    return re.compile("".join(IUPAC[base] for base in sequence.upper()))
-
-
 def score_primer_catalogue(sequences: list[str], direction: str) -> list[dict[str, Any]]:
-    if not sequences:
-        return []
-    scored = []
-    for primer in PRIMER_CATALOGUE:
-        if primer["direction"] != direction:
-            continue
-        pattern = primer_regex(primer["sequence"])
-        matches = [pattern.search(read[:40].upper()) for read in sequences]
-        offsets = [match.start() for match in matches if match]
-        hits = len(offsets)
-        confidence = hits / len(sequences)
-        mean_offset = sum(offsets) / hits if hits else 40.0
-        # Prefer a true read-start primer over a shorter nested catalogue motif.
-        score = confidence - min(mean_offset, 10.0) * 0.01
-        scored.append({
-            **primer, "hits": hits, "reads": len(sequences), "confidence": confidence,
-            "mean_start_offset": mean_offset, "score": score,
-        })
-    return sorted(scored, key=lambda item: (item["score"], len(item["sequence"])), reverse=True)
+    """Score the V1-V9 primer catalogue (studio/primer_sites.py) as present near read starts."""
+    return score_present_primers(sequences, direction)
 
 
 _CLASSIFIERS_MODULE = None
@@ -931,17 +1016,44 @@ def detect_primers(payload: dict[str, Any]) -> dict[str, Any]:
         and max_evidence <= 0.01
     )
     region = ""
-    if forward and reverse and {forward["name"], reverse["name"]} == {"338F", "806R"}:
-        region = "V3-V4"
-    elif forward and forward["confidence"] >= threshold:
-        region = forward["region"]
+    if detected:
+        region = amplicon_region(forward["position"], reverse["position"] if reverse and r2_sequences else None)
     primer_status = "present" if detected else ("already_trimmed" if already_trimmed else "auto")
+    # Primers removed before the files were shared: reads start with the conserved 16S sequence
+    # immediately next to a catalogued primer site. Offered as a suggestion the user confirms.
+    suggestion = None
+    if not detected and not already_trimmed:
+        trimmed_forward = score_trimmed_sites(r1_sequences, "forward")
+        trimmed_reverse = score_trimmed_sites(r2_sequences, "reverse")
+        best_forward = trimmed_forward[0] if trimmed_forward else None
+        best_reverse = trimmed_reverse[0] if trimmed_reverse else None
+        if best_forward and best_forward["confidence"] >= threshold and (
+            not r2_sequences or (best_reverse and best_reverse["confidence"] >= threshold)
+        ):
+            reverse_site = best_reverse if r2_sequences else None
+            trimmed_region = amplicon_region(best_forward["position"], reverse_site["position"] if reverse_site else None)
+            pair = best_forward["name"] + (f"/{reverse_site['name']}" if reverse_site else "")
+            evidence = f"{best_forward['confidence']:.0%} of forward reads start right after the {best_forward['name']} site"
+            if reverse_site:
+                evidence += f"; {reverse_site['confidence']:.0%} of reverse reads start right after the {reverse_site['name']} site"
+            suggestion = {
+                "primer_status": "already_trimmed", "forward": best_forward, "reverse": reverse_site,
+                "region": trimmed_region, "label": f"Already trimmed ({trimmed_region}, {pair})",
+                "evidence": evidence + ".",
+                "reference": load_sites().get("reference", {}).get("file", ""),
+            }
+            region = trimmed_region
     if detected:
         message = "High-confidence primer pair detected."
     elif already_trimmed:
         message = (
             "No catalogued primer sequence was found in the sampled 16S read ends; these combined-panel "
             "reads are classified as already trimmed."
+        )
+    elif suggestion:
+        message = (
+            f"No primer sequence is left on the reads, and they start at known primer sites: {suggestion['evidence']} "
+            f"This points to {suggestion['label']}. Confirm it to continue."
         )
     else:
         message = (
@@ -953,7 +1065,7 @@ def detect_primers(payload: dict[str, Any]) -> dict[str, Any]:
         "reads_inspected": reads_inspected, "max_primer_confidence": max_evidence,
         "forward": forward, "reverse": reverse, "region": region,
         "primer_status": primer_status, "already_trimmed": already_trimmed,
-        "message": message,
+        "suggestion": suggestion, "message": message,
     }
 
 
@@ -1003,6 +1115,12 @@ def validate_payload(payload: dict[str, Any], check_files: bool = True) -> dict[
     rows, issues = build_samplesheet(payload)
     warnings: list[str] = []
     incomplete: dict[str, list[str]] = {}
+    split = interleaved_copies(rows)
+    if split:
+        warnings.append(
+            f"{split} file(s) held both reads of each pair in one file (interleaved paired-end). Studio split them "
+            f"into R1/R2 copies in studio-data/interleaved and analyses them as paired-end; your original files are unchanged."
+        )
 
     # A dual-pool Ion run is scientifically interpretable only when a biological
     # sample has both its 16S (S) and Target Species (T) libraries.  Do not fail

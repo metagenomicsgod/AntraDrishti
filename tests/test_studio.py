@@ -1,3 +1,4 @@
+import gzip
 import json
 import sys
 import tempfile
@@ -425,6 +426,88 @@ class StudioHelpersTest(unittest.TestCase):
         self.assertEqual(reverse["name"], "806R")
         self.assertGreater(forward["confidence"], 0.8)
         self.assertGreater(reverse["confidence"], 0.7)
+
+    def test_primer_catalogue_spans_v1_to_v9_with_reference_anchors(self):
+        from studio.primer_sites import PRIMER_CATALOGUE, amplicon_region, load_sites
+        self.assertEqual(amplicon_region(27, 338), "V1-V2")
+        self.assertEqual(amplicon_region(27, 534), "V1-V3")
+        self.assertEqual(amplicon_region(341, 785), "V3-V4")
+        self.assertEqual(amplicon_region(515, 806), "V4")
+        self.assertEqual(amplicon_region(515, 926), "V4-V5")
+        self.assertEqual(amplicon_region(799, 1193), "V5-V7")
+        self.assertEqual(amplicon_region(967, 1391), "V6-V8")
+        self.assertEqual(amplicon_region(27, 1492), "V1-V9")
+        sites = load_sites()
+        self.assertEqual({site["name"] for site in sites["sites"]}, {primer["name"] for primer in PRIMER_CATALOGUE})
+        self.assertTrue(all(site["anchors"] for site in sites["sites"]))
+        self.assertTrue(sites["reference"]["file"] and len(sites["reference"]["sha256"]) == 64)
+
+    def _interleaved(self, path, pairs, first, second, mismatch_at=None):
+        import random
+        rng = random.Random(7)
+        with gzip.open(path, "wt") as handle:
+            for index in range(pairs):
+                tail = "".join(rng.choice("ACGT") for _ in range(120))
+                mate = f"r{index}" if index != mismatch_at else f"other{index}"
+                handle.write(f"@SRX.{index} {index} length=132\n{first}{tail}\n+\n{'I' * (len(first) + 120)}\n")
+                handle.write(f"@SRX.{index if mate.startswith('r') else 'x'} {index} length=132\n{second}{tail}\n+\n{'I' * (len(second) + 120)}\n")
+
+    def test_interleaved_trimmed_reads_are_split_and_primer_sites_suggested(self):
+        from unittest import mock
+        from studio.primer_sites import load_sites
+        anchors = {site["name"]: site["anchors"][0][0] for site in load_sites()["sites"]}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("studio.server.INTERLEAVED_DIR", Path(tmp) / "interleaved"):
+            source = Path(tmp) / "SRR000001.fastq.gz"
+            self._interleaved(source, 300, anchors["27F"], anchors["338R"])
+            original = source.read_bytes()
+            payload = {"project_name": "sra", "analysis_mode": "generic_16s", "read_type": "short",
+                       "primer_status": "auto", "sequence_files": [{"path": str(source)}]}
+            rows, issues = build_samplesheet(payload)
+            # Only the unconfirmed primer choice blocks launch; the split itself raised no problem.
+            self.assertEqual([issue for issue in issues if "primer" not in issue], [])
+            self.assertEqual(rows[0]["layout"], "paired")
+            self.assertTrue(rows[0]["r1"].endswith("SRR000001_R1.fastq.gz"))
+            with gzip.open(rows[0]["r2"], "rt") as handle:
+                self.assertTrue(handle.readlines()[1].startswith(anchors["338R"]))
+            self.assertEqual(source.read_bytes(), original)  # original untouched
+            result = detect_primers(payload)
+            validation = validate_payload(payload, check_files=False)
+            build_samplesheet(payload)  # reuses the existing split copies
+        self.assertFalse(result["detected"])
+        self.assertEqual(result["primer_status"], "auto")  # suggested, never chosen silently
+        self.assertEqual(result["suggestion"]["label"], "Already trimmed (V1-V2, 27F/338R)")
+        self.assertIn("27F", result["suggestion"]["evidence"])
+        self.assertTrue(any("interleaved" in warning for warning in validation["warnings"]))
+
+    def test_unrelated_reads_get_no_primer_suggestion_and_single_files_stay_single(self):
+        from unittest import mock
+        import random
+        rng = random.Random(3)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("studio.server.INTERLEAVED_DIR", Path(tmp) / "interleaved"):
+            source = Path(tmp) / "sample.fastq"
+            source.write_text("".join(
+                f"@read{i}\n{''.join(rng.choice('ACGT') for _ in range(150))}\n+\n{'I' * 150}\n" for i in range(300)
+            ), encoding="utf-8")
+            payload = {"analysis_mode": "generic_16s", "read_type": "short", "primer_status": "auto",
+                       "sequence_files": [{"path": str(source)}]}
+            rows, _ = build_samplesheet(payload)
+            result = detect_primers(payload)
+            self.assertFalse((Path(tmp) / "interleaved").exists())
+        self.assertEqual(rows[0]["layout"], "single")
+        self.assertIsNone(result["suggestion"])
+        self.assertIn("inconclusive", result["message"])
+
+    def test_interleaved_file_with_broken_pairing_is_reported_not_split(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("studio.server.INTERLEAVED_DIR", Path(tmp) / "interleaved"):
+            source = Path(tmp) / "SRR000002.fastq.gz"
+            self._interleaved(source, 300, "ACGT", "TGCA", mismatch_at=250)
+            rows, issues = build_samplesheet({"analysis_mode": "generic_16s", "read_type": "short",
+                                              "primer_status": "absent", "sequence_files": [{"path": str(source)}]})
+            leftovers = list((Path(tmp) / "interleaved").rglob("*.part"))
+        self.assertEqual(rows[0]["layout"], "single")
+        self.assertTrue(any("splitting it failed" in issue and "not mates" in issue for issue in issues))
+        self.assertEqual(leftovers, [])
 
     def test_inconclusive_auto_primer_mode_blocks_launch(self):
         payload = {

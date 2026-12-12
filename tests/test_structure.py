@@ -124,6 +124,16 @@ class PipelineStructureTests(unittest.TestCase):
         self.assertEqual(icon[:4], b"\x00\x00\x01\x00")  # ICO header
         self.assertEqual(icon, (ROOT / "studio/static/favicon.ico").read_bytes())
 
+    def test_primer_site_suggestion_needs_a_click_to_apply(self):
+        page = (ROOT / "studio/static/index.html").read_text(encoding="utf-8")
+        app = (ROOT / "studio/static/app.js").read_text(encoding="utf-8")
+        self.assertIn('id="accept-primer-suggestion"', page)
+        self.assertIn("result.suggestion", app)
+        # The suggestion leaves the choice on auto; only the Confirm button sets already_trimmed.
+        block = app[app.index("result.suggestion"):app.index("accept.onclick")]
+        self.assertNotIn("'already_trimmed'", block)
+        self.assertIn("$('[name=\"primer_status\"]').value = 'already_trimmed'", app[app.index("accept.onclick"):])
+
     def test_studio_browser_reconnects_after_temporary_server_loss(self):
         app = (ROOT / "studio/static/app.js").read_text(encoding="utf-8")
         self.assertIn("Studio disconnected", app)

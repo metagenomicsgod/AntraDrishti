@@ -669,9 +669,31 @@ async function autoDetectPrimers(silent = false) {
   const status = $('#primer-detection');
   status.textContent = 'Inspecting read ends against the curated primer catalogue…';
   $('#detect-primers').disabled = true;
+  $('#primer-suggestion').hidden = true;
   try {
     const result = await api('/api/detect-primers', { method:'POST', body:JSON.stringify(formPayload()) });
-    if (result.detected) {
+    if (!result.detected && result.suggestion) {
+      // Reads start at known primer sites: suggest "already trimmed" and let the user confirm it.
+      $('[name="primer_status"]').value = 'auto';
+      $('[name="primer_forward"]').value = '';
+      $('[name="primer_reverse"]').value = '';
+      const reads = Number(result.reads_inspected || 0).toLocaleString();
+      status.textContent = `Suggested: ${result.suggestion.label} · ${reads} 16S reads inspected`;
+      $('#primer-suggestion-text').textContent = `${result.suggestion.evidence} No primer sequence is left on the reads. `
+        + `A wrong choice here affects every result, so confirm it only if it matches how the study was sequenced.`;
+      const accept = $('#accept-primer-suggestion');
+      accept.textContent = `Confirm: ${result.suggestion.label}`;
+      accept.onclick = async () => {
+        $('[name="primer_status"]').value = 'already_trimmed';
+        $('#primer-suggestion').hidden = true;
+        status.textContent = `Confirmed: ${result.suggestion.label}`;
+        renderValidation(await api('/api/validate', { method:'POST', body:JSON.stringify(formPayload()) }));
+        scheduleDraftSave();
+      };
+      $('#primer-suggestion').hidden = false;
+      renderValidation(await api('/api/validate', { method:'POST', body:JSON.stringify(formPayload()) }));
+      if (!silent) toast(`Primer sites found: ${result.suggestion.label}. Confirm it below the primer settings.`);
+    } else if (result.detected) {
       $('[name="primer_status"]').value = 'present';
       $('[name="primer_forward"]').value = result.forward.sequence;
       $('[name="primer_reverse"]').value = result.reverse ? result.reverse.sequence : '';
