@@ -497,6 +497,26 @@ class StudioHelpersTest(unittest.TestCase):
         self.assertIsNone(result["suggestion"])
         self.assertIn("inconclusive", result["message"])
 
+    def test_parallel_requests_split_an_interleaved_file_once(self):
+        # The page sends validation and primer detection together; both must get the same copies.
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("studio.server.INTERLEAVED_DIR", Path(tmp) / "interleaved"):
+            sources = []
+            for number in range(3):
+                source = Path(tmp) / f"SRR00001{number}.fastq.gz"
+                self._interleaved(source, 400, "ACGTACGTAC", "TTGGCCAATT")
+                sources.append(str(source))
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                results = list(pool.map(studio_server.split_interleaved_fastq, sources * 6))
+            leftovers = list((Path(tmp) / "interleaved").rglob("*.part"))
+            with gzip.open(results[0][0], "rt") as handle:
+                r1_reads = handle.read().count("\n") // 4
+        for index, pair in enumerate(results):
+            self.assertEqual(pair, results[index % 3])
+        self.assertEqual(r1_reads, 400)
+        self.assertEqual(leftovers, [])
+
     def test_interleaved_file_with_broken_pairing_is_reported_not_split(self):
         from unittest import mock
         with tempfile.TemporaryDirectory() as tmp, mock.patch("studio.server.INTERLEAVED_DIR", Path(tmp) / "interleaved"):
