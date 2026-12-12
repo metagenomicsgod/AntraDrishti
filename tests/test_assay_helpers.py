@@ -795,6 +795,9 @@ class AssayHelperTests(unittest.TestCase):
             self.assertIn('"group_order":["Case","Healthy","No group"]', page)
             self.assertIn("coloured bar under each group spans its samples", page)
             self.assertIn("function groupBands(", page)
+            # Heatmap sample names turn vertical and shrink to the column width when columns are narrow.
+            self.assertIn("up=cw<15", page)
+            self.assertIn("rotate(${up?-90:-45}", page)
             self.assertIn("group-legend", page)
 
     def test_group_bands_draw_one_labelled_bar_per_group(self):
