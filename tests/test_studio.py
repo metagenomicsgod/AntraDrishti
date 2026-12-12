@@ -502,15 +502,15 @@ class StudioHelpersTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             run_dir = Path(tmp)
             (run_dir / "params.json").write_text(json.dumps({
-                "input": "C:\\Users\\me\\AntraDrishti\\studio-data\\runs\\r1\\samplesheet.csv",
-                "silva_classifier": "C:\\Users\\me\\AntraDrishti\\references\\silva.qza",
+                "input": "C:\\Projects\\AntraDrishti\\studio-data\\runs\\r1\\samplesheet.csv",
+                "silva_classifier": "C:\\Projects\\AntraDrishti\\references\\silva.qza",
                 "analysis_mode": "generic_16s", "qiime_sampling_depth": 6000, "statistics_group_column": "group",
             }), encoding="utf-8")
             (run_dir / "samplesheet.csv").write_text(
                 "sample_id,r1,r2,bam,primer_status\n"
                 "S1,E:\\data\\S1_R1.fastq.gz,E:\\data\\S1_R2.fastq.gz,,already_trimmed\n", encoding="utf-8")
             (run_dir / "databases.yml").write_text(
-                'silva:\n  release: "138"\n  path: "C:\\\\Users\\\\me\\\\AntraDrishti\\\\references\\\\silva.qza"\n',
+                'silva:\n  release: "138"\n  path: "C:\\\\Projects\\\\AntraDrishti\\\\references\\\\silva.qza"\n',
                 encoding="utf-8")
             changed = studio_server.convert_run_files_for_wsl(run_dir, backup=True)
             params = json.loads((run_dir / "params.json").read_text(encoding="utf-8"))
@@ -520,12 +520,12 @@ class StudioHelpersTest(unittest.TestCase):
             original_params = json.loads((run_dir / "params.json.windows-paths.bak").read_text(encoding="utf-8"))
             again = studio_server.convert_run_files_for_wsl(run_dir, backup=True)
         self.assertEqual(sorted(changed), ["databases.yml", "params.json", "samplesheet.csv"])
-        self.assertEqual(params["input"], "/mnt/c/Users/me/AntraDrishti/studio-data/runs/r1/samplesheet.csv")
-        self.assertEqual(params["silva_classifier"], "/mnt/c/Users/me/AntraDrishti/references/silva.qza")
+        self.assertEqual(params["input"], "/mnt/c/Projects/AntraDrishti/studio-data/runs/r1/samplesheet.csv")
+        self.assertEqual(params["silva_classifier"], "/mnt/c/Projects/AntraDrishti/references/silva.qza")
         self.assertEqual(params["qiime_sampling_depth"], 6000)
         self.assertEqual(params["statistics_group_column"], "group")
         self.assertIn("/mnt/e/data/S1_R1.fastq.gz,/mnt/e/data/S1_R2.fastq.gz", sheet)
-        self.assertIn('path: "/mnt/c/Users/me/AntraDrishti/references/silva.qza"', manifest)
+        self.assertIn('path: "/mnt/c/Projects/AntraDrishti/references/silva.qza"', manifest)
         self.assertIn('release: "138"', manifest)
         self.assertEqual(backups, ["databases.yml.windows-paths.bak", "params.json.windows-paths.bak",
                                    "samplesheet.csv.windows-paths.bak"])
