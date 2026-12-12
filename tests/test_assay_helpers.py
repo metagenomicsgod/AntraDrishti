@@ -869,6 +869,22 @@ class AssayHelperTests(unittest.TestCase):
         # The ordinary diversity dashboard is still the one embedded above it.
         self.assertIn('src="statistics/generic_16s/diversity_view/diversity_profile.html"', document)
 
+    def test_report_names_the_target_permanova_a_profile_comparison(self):
+        stats = {"samples": 6, "features": 5, "group_sizes": {"A": 3, "B": 3},
+                 "permanova": {"pseudo_f": 1.2, "p_value": 0.3}, "dispersion_test": {"f": 0.5, "p_value": 0.6}}
+        document = render_html({"generated_at_utc": "2026-12-12T12:00:00+00:00", "file_count": 5, "summaries": [
+            {"file": "validation_summary.json", "data": {"status": "PASS", "samples": 6, "libraries": 12}},
+            {"file": "run_provenance.json", "data": {"parameters": {"analysis_mode": "combined_16s_target_panel"}}},
+            {"file": "statistics/ion_16s/cohort_statistics/ion_16s.statistics_summary.json", "data": stats},
+            {"file": "statistics/ion_target_species/cohort_statistics/ion_target_species.statistics_summary.json",
+             "data": stats},
+        ], "ion_assay": {}})
+        self.assertIn("<h3>Target profile comparison</h3>", document)
+        self.assertIn("not a diversity measure", document)
+        self.assertIn("<h3>16S community (Bray-Curtis)</h3>", document)
+        self.assertNotIn("<h3>ion target species</h3>", document)
+        self.assertNotIn("Target Species diversity", document)
+
     def test_taxonomy_profile_supports_every_rank_and_composition_view(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)

@@ -21,7 +21,6 @@ include { ION_TARGET_FUNCTION_SUMMARY } from './modules/ion/target_function'
 include { COHORT_STATISTICS as ION_TARGET_COHORT_STATISTICS } from './modules/statistics/cohort_statistics'
 include { DIVERSITY_VIEW as GENERIC_16S_DIVERSITY_VIEW } from './modules/statistics/diversity_view'
 include { DIVERSITY_VIEW as ION_16S_DIVERSITY_VIEW } from './modules/statistics/diversity_view'
-include { DIVERSITY_VIEW as ION_TARGET_DIVERSITY_VIEW } from './modules/statistics/diversity_view'
 include { RUN_PROVENANCE } from './modules/reporting/provenance'
 include { VALIDATE_DATABASE_MANIFEST } from './modules/shared/database_manifest'
 include { MOCK_COMMUNITY_QUALITY as GENERIC_16S_MOCK_QUALITY } from './modules/statistics/mock_quality'
@@ -329,11 +328,8 @@ workflow {
             target_species_report_inputs = target_species_report_inputs
                 .mix(ION_TARGET_WIDE_TABLE.out.table)
                 .mix(ION_TARGET_WIDE_TABLE.out.raw_counts)
-            ION_TARGET_DIVERSITY_VIEW(
-                'ion_target_species', ION_TARGET_WIDE_TABLE.out.table, diversity_metadata
-            )
-            diversity_report_inputs = diversity_report_inputs
-                .mix(ION_TARGET_DIVERSITY_VIEW.out.summary)
+            // No alpha/beta diversity for the Target Species pool: a fixed panel of selected
+            // organisms is not a community, so its richness and evenness would be misleading.
             if (params.run_target_function) {
                 ION_TARGET_FUNCTION_SUMMARY(
                     ION_TARGET_WIDE_TABLE.out.table,

@@ -740,8 +740,7 @@ def _ion_target_evidence(report: dict, target_mapping_items: list, target_refere
     <div class="alert warning"><strong>Detection does not establish a disease or healthy state.</strong> These entries summarize organism roles and reported research contexts. They do not provide diagnosis, causality, treatment selection or individual risk. Strain, anatomical site, abundance, controls, medications and study design must be considered.</div>
     <div class="context-tools"><label for="target-context-sample">Sample</label><select id="target-context-sample">{sample_options}</select><label for="target-context-filter">Search the panel</label><input id="target-context-filter" type="search" placeholder="Species, role, condition or evidence type"><label class="context-check"><input id="target-context-detected" type="checkbox"> Show detected species only</label></div>
     <div class="table-wrap target-context-wrap"><table class="target-context-table" id="target-context-table"><thead><tr><th>Assay evidence</th><th>Panel species</th><th>Ecological/clinical role</th><th>Reported research contexts</th><th>Evidence scope</th><th>Interpretation guardrail</th><th>Supporting references</th></tr></thead><tbody>{association_html}</tbody></table></div>
-    <p class="note"><strong>Reference policy:</strong> named citations are manually verified PubMed records supporting the displayed role or research context. Every organism also has a role-focused PubMed evidence search so rare or emerging evidence can be reviewed without presenting a search result as a fixed citation. Choose a sample to display its raw mapped reads, within-library normalized abundance and read-support status. Panel inclusion follows the official Thermo Fisher MHRA materials. The official 2023 flyer lists <em>Cloacibacillus porcorum</em> as the 73rd species, although it is absent from the current webpage table.</p></section>
-    <section aria-labelledby="target-diversity"><div class="section-heading"><div><span class="section-kicker">T-pool ecology</span><h2 id="target-diversity">Target Species diversity</h2></div></div><iframe class="target-diversity-view" title="Target Species alpha and beta diversity" src="statistics/ion_target_species/diversity_view/diversity_profile.html" loading="lazy"></iframe><p class="note">Diversity is calculated independently from the normalized Target Species matrix. It is never combined numerically with S-pool 16S diversity.</p></section>'''
+    <p class="note"><strong>Reference policy:</strong> named citations are manually verified PubMed records supporting the displayed role or research context. Every organism also has a role-focused PubMed evidence search so rare or emerging evidence can be reviewed without presenting a search result as a fixed citation. Choose a sample to display its raw mapped reads, within-library normalized abundance and read-support status. Panel inclusion follows the official Thermo Fisher MHRA materials. The official 2023 flyer lists <em>Cloacibacillus porcorum</em> as the 73rd species, although it is absent from the current webpage table.</p></section>'''
 
 
 def _ion_paired_evidence(report: dict) -> str:
@@ -813,7 +812,6 @@ def _output_links(
             ("iTOL genus tree", "16s/phylogeny_view/itol/genus_tree.nwk", "Load in iTOL with the colour-strip, bar and heatmap files in the same folder"),
             ("Target Species matrix", "ion/target_species/target_species/target_species_wide.tsv", "Cohort-level target abundances"),
             ("Target Species raw counts", "ion/target_species/target_species/target_species_raw_counts.tsv", "Unnormalized supporting read counts"),
-            ("Target Species diversity", "statistics/ion_target_species/diversity_view/diversity_profile.html", "Independent T-pool alpha and beta diversity"),
         ]
         functional_links = {
             "ko": ("Annotated PICRUSt2 KO profile", "16s/function/picrust2/tables/ko_abundance_annotated.tsv", "Predicted KEGG Ortholog abundance with names"),
@@ -1075,14 +1073,25 @@ def render_html(report: dict) -> str:
     ) or '<tr><td colspan="2">No routing summary available</td></tr>'
 
     stats_sections = []
+    stats_titles = {
+        "ion_16s": ("16S community (Bray-Curtis)", ""),
+        "generic_16s": ("16S community (Bray-Curtis)", ""),
+        "ion_target_species": (
+            "Target profile comparison",
+            '<p class="note">Compares which panel targets are present, and how much, between groups. '
+            "The panel is a fixed set of selected organisms, not a whole community, so this is not a diversity "
+            "measure.</p>"),
+    }
     for item in valid_stats_items:
         data = item["data"]
         groups = _format_group_sizes(data.get("group_sizes"))
         permanova = data.get("permanova", {})
         dispersion = data.get("dispersion_test", {})
+        key = Path(item['file']).name.replace('.statistics_summary.json', '')
+        title, title_note = stats_titles.get(key, (key.replace('_', ' '), ""))
         stats_sections.append(f"""
         <article class="panel">
-          <h3>{_esc(Path(item['file']).name.replace('.statistics_summary.json', '').replace('_', ' '))}</h3>
+          <h3>{_esc(title)}</h3>{title_note}
           <div class="mini-grid">
             {_metric('Samples', data.get('samples'))}{_metric('Features', data.get('features'))}
             {_metric('PERMANOVA p', permanova.get('p_value'), f"pseudo-F { _fmt(permanova.get('pseudo_f')) }")}
@@ -1425,7 +1434,7 @@ iframe.group-view{{width:100%;height:1400px;border:1px solid #dfe6e3;border-radi
 .group-block{{margin-top:2rem;padding-top:1.4rem;border-top:2px solid #dfe6e3}}.group-chips{{display:flex;flex-wrap:wrap;gap:.5rem;margin:.2rem 0 .8rem}}
 .heat-scale{{display:flex;flex-wrap:wrap;align-items:center;gap:.25rem .6rem;margin:.5rem 0 .2rem;font-size:.78rem;color:var(--muted)}}.heat-scale em{{font-style:normal}}.heat-scale span{{display:inline-flex;align-items:center;gap:.25rem}}.heat-scale i{{display:inline-block;width:1.8rem;height:.8rem;border:1px solid var(--line)}}
 .group-chip{{display:inline-flex;align-items:center;gap:.25rem;padding:.25rem .7rem;border:1px solid #dfe6e3;border-radius:999px;background:white;font-size:.88rem}}.group-dot{{display:inline-block;width:.65rem;height:.65rem;border-radius:50%;margin-right:.35rem;vertical-align:0}}
-iframe.diversity-view,iframe.target-diversity-view{{height:1180px}}iframe.ancombc2-view{{height:1050px}}
+iframe.diversity-view{{height:1180px}}iframe.ancombc2-view{{height:1050px}}
 details{{background:white;border:1px solid var(--line);border-radius:13px;padding:1rem 1.1rem}}summary{{cursor:pointer;font-weight:700;color:var(--brand2)}}details table{{margin-top:.8rem}}.note{{color:var(--muted);font-size:.9rem}}footer{{max-width:1440px;margin:auto;padding:1.35rem 2rem 2rem;color:#cbd2e8;background:linear-gradient(90deg,var(--nav),#1b3d49);border-top:3px solid var(--saffron)}}footer strong{{color:#fff}}a{{color:#117b74}}
 @media(max-width:900px){{.hero-inner{{grid-template-columns:1fr;padding-right:1.4rem}}.hero-art{{inset:12% -20% -10% 36%;opacity:.28}}.suite-layout{{display:block;border:0}}.suite-nav{{position:sticky;top:47px;z-index:24;min-height:0;max-height:none;display:flex;gap:.35rem;overflow-x:auto;padding:.65rem .8rem;border-right:0;border-bottom:1px solid #ffffff1f;scrollbar-width:none;scroll-snap-type:x proximity}}.suite-nav::-webkit-scrollbar{{display:none}}.suite-nav-title,.suite-nav-meta{{display:none}}.suite-nav-button{{width:auto;min-width:max-content;display:flex;padding:.62rem .72rem;scroll-snap-align:start}}main.suite-main{{padding:1.65rem 1.35rem 3rem}}.command-strip{{grid-template-columns:repeat(2,minmax(0,1fr))}}.branch-grid{{grid-template-columns:1fr}}.target-bar-row{{grid-template-columns:minmax(150px,1fr) minmax(120px,1.5fr) 80px}}}}
 @media(max-width:760px){{header.hero{{min-height:0}}.hero-inner{{display:block;padding:1.8rem 1.05rem 1.55rem}}.report-brand-row{{gap:.62rem}}.report-mark{{width:42px;height:42px}}.wordmark{{font-size:clamp(2.55rem,13vw,4rem)}}header h1{{font-size:1.35rem}}.hero-summary{{grid-template-columns:1fr 1fr;margin-top:1rem}}.hero-summary-item{{padding:.65rem .7rem}}.hero-art{{inset:28% -35% -12% 25%;opacity:.2}}.suite-statusbar-inner{{gap:.7rem;padding:.62rem .9rem}}.suite-statusbar-inner>span:not(.status-spacer),.suite-statusbar .status-spacer{{display:none}}main.suite-main{{padding:1.3rem .9rem 2.5rem}}.view-heading{{padding-left:.9rem}}.view-heading h2{{font-size:2rem}}.command-strip{{gap:.6rem}}.command-item{{min-height:98px;padding:.9rem}}.evidence-note{{grid-template-columns:1fr;gap:.35rem}}th,td{{padding:.62rem}}.panel{{overflow-x:auto;padding:1rem}}.hide-mobile{{display:none}}}}
