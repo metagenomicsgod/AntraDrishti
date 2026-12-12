@@ -182,6 +182,14 @@ class PipelineStructureTests(unittest.TestCase):
         main = (ROOT / "main.nf").read_text(encoding="utf-8")
         self.assertRegex(main, r"GENERIC_16S_PHYLOGENY\(\s*GENERIC_16S_SHORT\.out\.rep_seqs,")
         self.assertIn("params.qiime_sampling_depth > 0", main)
+        # Faith PD/UniFrac reach the report through the view step, in both 16S branches.
+        for branch in ("GENERIC_16S", "ION_16S"):
+            self.assertIn(f"{branch}_PHYLO_DIVERSITY_VIEW(", main)
+            self.assertIn(f".mix({branch}_PHYLO_DIVERSITY_VIEW.out.summary)", main)
+        module = (ROOT / "modules/generic_16s/phylogeny.nf").read_text(encoding="utf-8")
+        self.assertIn("core_diversity/exported/*.tsv", module)
+        self.assertIn("gmp_phylo_diversity.py", module)
+        self.assertIn('name="qiime_sampling_depth"', (ROOT / "studio/static/index.html").read_text(encoding="utf-8"))
 
     def test_functional_branches_and_html_tree_are_connected(self):
         main = (ROOT / "main.nf").read_text(encoding="utf-8")

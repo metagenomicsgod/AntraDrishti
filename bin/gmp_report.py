@@ -840,6 +840,56 @@ def _output_links(
     return common
 
 
+def _phylo_diversity_mode(mode: str) -> str:
+    return {"generic_16s": "generic_16s", COMBINED_PANEL_MODE: "ion_16s"}.get(mode, mode)
+
+
+def _phylo_diversity_links(mode: str, items: list[dict]) -> list[tuple[str, str, str]]:
+    if not items or mode not in ("generic_16s", COMBINED_PANEL_MODE):
+        return []
+    view = _phylo_diversity_mode(mode)
+    core = "16s/core_diversity/core_diversity"
+    return [
+        ("Faith PD and UniFrac view", f"statistics/{view}/phylogenetic_diversity/phylogenetic_diversity.html",
+         "Tree-based diversity with group tests"),
+        ("Faith PD per library", f"{core}/exported/faith_pd_vector.tsv", "On the rarefied table"),
+        ("Weighted UniFrac distances", f"{core}/exported/weighted_unifrac_distance_matrix.tsv", "Library-by-library matrix"),
+        ("Unweighted UniFrac distances", f"{core}/exported/unweighted_unifrac_distance_matrix.tsv", "Library-by-library matrix"),
+    ]
+
+
+def _phylo_diversity_html(view: str, items: list[dict]) -> str:
+    """Faith PD / UniFrac block for the Diversity view, or a note on how to switch it on."""
+    if not items:
+        return ('<div class="evidence-note"><strong>Faith PD and UniFrac not calculated</strong><span>Tree-based '
+                'diversity needs a rarefaction depth: set qiime_sampling_depth (Studio: rarefaction depth) after '
+                'reviewing library read counts. Zero, the default, skips it rather than choosing a depth '
+                'automatically.</span></div>')
+    data = items[0]["data"]
+    stats = data.get("statistics") or {}
+    unifrac = stats.get("unifrac", {})
+    tree = data.get("tree") or {}
+    tree_note = " · ".join(str(v) for v in (str(tree.get("method") or "").upper(), tree.get("reference")) if v)
+    if stats:
+        metrics = (_metric("Faith PD p", stats.get("faith_pd", {}).get("p_value"), "permutation F-test")
+                   + _metric("Weighted UniFrac p", unifrac.get("weighted", {}).get("permanova", {}).get("p_value"),
+                             "PERMANOVA")
+                   + _metric("Unweighted UniFrac p", unifrac.get("unweighted", {}).get("permanova", {}).get("p_value"),
+                             "PERMANOVA"))
+        note = ("Associations between study groups, not causes. Dispersion tests and pairwise comparisons "
+                "(Benjamini-Hochberg adjusted) are in the view.")
+    else:
+        metrics = ""
+        reasons = "; ".join(data.get("not_tested_because") or []) or "no replicated study groups"
+        note = f"Descriptive only: group tests were not run ({reasons})."
+    src = f"statistics/{view}/phylogenetic_diversity/phylogenetic_diversity.html"
+    return f'''<section aria-labelledby="phylo-diversity"><div class="section-heading"><div><span class="section-kicker">Tree-based diversity</span><h2 id="phylo-diversity">Faith PD and UniFrac</h2></div></div>
+    <div class="mini-grid">{_metric("Rarefaction depth", data.get("sampling_depth"), "reads per library")}{_metric("Libraries", data.get("libraries_rarefied"), "after rarefaction")}{_metric("Tree", tree_note or "unknown", "valid for publication" if tree.get("valid_for_publication") else "check tree QC")}{metrics}</div>
+    <p class="note">{_esc(note)}</p>
+    <iframe class="diversity-view" title="Faith PD and UniFrac dashboard" src="{src}" loading="lazy"></iframe>
+    <p><a class="text-link" href="{src}">Open Faith PD and UniFrac in a full page &rarr;</a></p></section>'''
+
+
 SIXTEEN_S_MIN_BACTERIAL_FRACTION = 0.5
 
 
@@ -982,7 +1032,8 @@ def render_html(report: dict) -> str:
     taxonomy_abundance_items = _lookup(report, "taxonomy_abundance_summary")
     contaminant_items = _lookup(report, "contaminant_summary")
     functional_items = _lookup(report, "functional_summary")
-    diversity_items = _lookup(report, "diversity_summary")
+    phylo_diversity_items = _lookup(report, "phylogenetic_diversity_summary")
+    diversity_items = [item for item in _lookup(report, "diversity_summary") if item not in phylo_diversity_items]
     phylogeny_items = _lookup(report, "phylogeny_view_summary")
     mock_items = _lookup(report, "mock_quality_summary")
     ancombc2_items = _lookup(report, "ancombc2_summary")
@@ -1133,6 +1184,7 @@ def render_html(report: dict) -> str:
     links = "".join(
         f'<a class="output-card" href="{html.escape(path, quote=True)}"><strong>{_esc(label)}</strong><span>{_esc(note)}</span></a>'
         for label, path, note in _output_links(mode, functional_tables, bool(ancom_result_items))
+        + _phylo_diversity_links(mode, phylo_diversity_items)
     )
     functional_sections = []
     for item in functional_items:
@@ -1253,6 +1305,7 @@ def render_html(report: dict) -> str:
             "generic_16s": "generic_16s", COMBINED_PANEL_MODE: "ion_16s",
         }.get(mode, mode)
         diversity_visual = f'<iframe class="diversity-view" title="Interactive alpha and beta diversity dashboard" src="statistics/{diversity_mode}/diversity_view/diversity_profile.html" loading="lazy"></iframe>'
+        diversity_visual += _phylo_diversity_html(diversity_mode, phylo_diversity_items)
     differential_panel = ""
     if ancom_result_items:
         differential_panel = f'''<section class="suite-panel" id="view-differential" data-panel="differential" aria-labelledby="differential-title">

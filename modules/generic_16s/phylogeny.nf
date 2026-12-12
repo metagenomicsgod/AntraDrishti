@@ -153,14 +153,58 @@ process QIIME2_CORE_PHYLOGENETIC_DIVERSITY {
 
     output:
     path 'core_diversity', emit: results
+    path 'core_diversity/exported/*.tsv', emit: exported
 
     script:
+    // Plain-text copies of Faith PD, both UniFrac matrices and the rarefied table for the
+    // phylogenetic diversity view (QIIME artifacts stay alongside for QIIME users).
     """
-    qiime diversity core-metrics-phylogenetic \
-      --i-phylogeny ${rooted_tree} \
-      --i-table ${table} \
-      --p-sampling-depth ${params.qiime_sampling_depth} \
-      --m-metadata-file ${metadata} \
+    qiime diversity core-metrics-phylogenetic \\
+      --i-phylogeny ${rooted_tree} \\
+      --i-table ${table} \\
+      --p-sampling-depth ${params.qiime_sampling_depth} \\
+      --m-metadata-file ${metadata} \\
       --output-dir core_diversity
+    mkdir -p core_diversity/exported
+    for metric in faith_pd_vector weighted_unifrac_distance_matrix unweighted_unifrac_distance_matrix; do
+      qiime tools export --input-path core_diversity/\${metric}.qza --output-path exported_\${metric}
+      cp exported_\${metric}/*.tsv core_diversity/exported/\${metric}.tsv
+    done
+    qiime tools export --input-path core_diversity/rarefied_table.qza --output-path exported_rarefied
+    biom convert -i exported_rarefied/feature-table.biom -o core_diversity/exported/rarefied_table.tsv --to-tsv
+    """
+}
+
+process PHYLOGENETIC_DIVERSITY_VIEW {
+    tag "${analysis_mode} Faith PD and UniFrac"
+    label 'process_low'
+    publishDir "${params.outdir}/statistics", mode: 'copy', \
+        saveAs: { filename -> "${analysis_mode}/${filename}" }
+
+    input:
+    val analysis_mode
+    path exported
+    path tree_qc
+    path metadata
+
+    output:
+    path 'phylogenetic_diversity/phylogenetic_diversity.html', emit: html
+    path "phylogenetic_diversity/${analysis_mode}.phylogenetic_diversity_summary.json", emit: summary
+
+    script:
+    def group_order = params.statistics_group_order ? "--group-order '${params.statistics_group_order}'" : ''
+    """
+    mkdir -p phylogenetic_diversity
+    python3 ${projectDir}/bin/gmp_phylo_diversity.py \\
+      --faith-pd faith_pd_vector.tsv \\
+      --weighted-unifrac weighted_unifrac_distance_matrix.tsv \\
+      --unweighted-unifrac unweighted_unifrac_distance_matrix.tsv \\
+      --tree-qc ${tree_qc} --metadata ${metadata} \\
+      --group-column '${params.statistics_group_column}' ${group_order} \\
+      --sampling-depth ${params.qiime_sampling_depth} \\
+      --permutations ${params.statistics_permutations} --seed ${params.statistics_seed} \\
+      --min-group-size ${params.statistics_min_group_size} \\
+      --output phylogenetic_diversity/phylogenetic_diversity.html \\
+      --summary phylogenetic_diversity/${analysis_mode}.phylogenetic_diversity_summary.json
     """
 }
