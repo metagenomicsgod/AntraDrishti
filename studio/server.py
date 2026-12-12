@@ -246,6 +246,16 @@ def normalized_platform(value: str) -> str:
 
 INTERLEAVED_DIR = STATE / "interleaved"
 _INTERLEAVED_CACHE: dict[tuple[str, int, int], bool] = {}
+# Studio serves requests in parallel (validate and primer detection often arrive together):
+# one lock per output file makes a second request wait for the first split instead of
+# writing the same file at the same time.
+_SPLIT_LOCKS: dict[str, threading.Lock] = {}
+_SPLIT_LOCKS_GUARD = threading.Lock()
+
+
+def _split_lock(key: str) -> threading.Lock:
+    with _SPLIT_LOCKS_GUARD:
+        return _SPLIT_LOCKS.setdefault(key, threading.Lock())
 
 
 def _read_id(header: str) -> str:
@@ -296,15 +306,23 @@ def split_interleaved_fastq(path: str) -> tuple[str, str]:
     r1, r2 = folder / f"{stem}_R1.fastq.gz", folder / f"{stem}_R2.fastq.gz"
     marker = folder / f"{stem}.split.json"
     expected = {"source": str(source), "bytes": stat.st_size, "mtime_ns": stat.st_mtime_ns}
-    if marker.is_file() and r1.is_file() and r2.is_file():
-        try:
-            recorded = json.loads(marker.read_text(encoding="utf-8"))
-            if all(recorded.get(field) == value for field, value in expected.items()):
-                return str(r1), str(r2)
-        except (OSError, ValueError):
-            pass
+    with _split_lock(str(r1)):
+        if marker.is_file() and r1.is_file() and r2.is_file():
+            try:
+                recorded = json.loads(marker.read_text(encoding="utf-8"))
+                if all(recorded.get(field) == value for field, value in expected.items()):
+                    return str(r1), str(r2)
+            except (OSError, ValueError):
+                pass
+        return _write_split(source, folder, r1, r2, marker, expected)
+
+
+def _write_split(source: Path, folder: Path, r1: Path, r2: Path, marker: Path,
+                 expected: dict[str, Any]) -> tuple[str, str]:
     folder.mkdir(parents=True, exist_ok=True)
-    part1, part2 = r1.with_name(r1.name + ".part"), r2.with_name(r2.name + ".part")
+    # Unique temporary names: even another Studio process cannot collide with this write.
+    token = f"{os.getpid()}-{threading.get_ident()}"
+    part1, part2 = r1.with_name(f"{r1.name}.{token}.part"), r2.with_name(f"{r2.name}.{token}.part")
     pairs = 0
     opener = gzip.open if source.name.lower().endswith(".gz") else open
     try:
