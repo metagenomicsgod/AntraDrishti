@@ -221,6 +221,7 @@ SRR33285921</textarea>
               <label>Primer handling<select name="primer_status"><option value="auto">Detect automatically from read ends</option><option value="absent">Primer sequences not supplied — explicitly do not trim</option><option value="already_trimmed">Primers were already trimmed</option><option value="present">Primers are present — trim using sequences below</option></select></label>
               <div class="form-grid"><label>Forward primer<input name="primer_forward" placeholder="Optional primer sequence"></label><label>Reverse primer<input name="primer_reverse" placeholder="Optional primer sequence"></label></div>
               <div class="primer-detect-row"><button type="button" id="detect-primers" class="secondary">Detect primers from read ends</button><span id="primer-detection" class="helper">Runs automatically after libraries are detected.</span></div>
+              <div id="primer-suggestion" class="primer-suggestion" hidden><p id="primer-suggestion-text"></p><button type="button" id="accept-primer-suggestion">Confirm</button></div>
               <label class="switch"><input type="checkbox" name="run_picrust2" checked><span></span>Predict KO, EC and MetaCyc functions from 16S reads only with PICRUSt2 (never Target Species reads)</label>
               <details><summary>Positive-control / mock-community quality gate</summary>
                 <p class="helper">Optional. Provide the expected composition for one or more mock samples to measure taxon recovery, false positives, abundance error and Bray-Curtis agreement.</p>
