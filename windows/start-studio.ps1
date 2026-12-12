@@ -37,7 +37,8 @@ if (-not $ready) {
 }
 
 Write-Host "AntraDrishti Studio is ready: $url" -ForegroundColor Green
-Write-Host "Studio is running persistently inside Ubuntu; this PowerShell window may now be closed."
+Write-Host "Studio is running inside Ubuntu. WSL stops Ubuntu when no Windows window uses it, which also stops Studio;" -ForegroundColor Yellow
+Write-Host "for everyday use start START_ANTRADRISHTI_STUDIO.cmd instead (Studio runs on Windows and stays up)." -ForegroundColor Yellow
 Write-Host ('Restart: wsl -d {0} -- bash -lc "cd ''{1}'' && ./studio/start-linux.sh --restart"' -f $Distribution, $linuxProject)
 Write-Host ('Stop:    wsl -d {0} -- bash -lc "cd ''{1}'' && ./studio/start-linux.sh --stop"' -f $Distribution, $linuxProject)
 if (-not $NoBrowser) {
