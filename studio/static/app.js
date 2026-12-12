@@ -457,7 +457,21 @@ async function refreshRuns() {
     $('#runs-list').innerHTML = state.runs.length ? state.runs.map(runRow).join('') : empty;
     $$('[data-run]').forEach(button => button.addEventListener('click', () => openRun(button.dataset.run)));
     $$('[data-trash-run]').forEach(button => button.addEventListener('click', () => trashRun(button.dataset.trashRun)));
-  } catch (error) { toast(error.message, true); }
+    scheduleRunsRefresh(active > 0);
+  } catch (error) { toast(error.message, true); scheduleRunsRefresh(true); }
+}
+
+// Keep the Runs list and Dashboard in step with the run monitor (which polls every 3 s):
+// while any run is active and one of those views is on screen, refresh the list every 3 s.
+function scheduleRunsRefresh(active) {
+  clearTimeout(state.runsTimer);
+  state.runsTimer = null;
+  if (!active) return;
+  state.runsTimer = setTimeout(() => {
+    const listVisible = ['view-runs', 'view-dashboard'].some(id => document.getElementById(id)?.classList.contains('active'));
+    if (listVisible && !document.hidden) refreshRuns();
+    else scheduleRunsRefresh(true);
+  }, 3000);
 }
 
 async function refreshTrash() {
@@ -558,6 +572,7 @@ function formPayload() {
     silva_classifier: value('silva_classifier'), gtdb_ssu_classifier: value('gtdb_ssu_classifier'),
     greengenes2_classifier: value('greengenes2_classifier'), ncbi_16s_classifier: value('ncbi_16s_classifier'),
     taxonomy_databases: selectedDatabases(), taxonomy_primary: value('taxonomy_primary') || 'silva',
+    phylogeny_reference: value('phylogeny_reference'),
     gmrepo_markers: value('gmrepo_markers'), gmrepo_group1: value('gmrepo_markers') ? value('gmrepo_group1') : '',
     gmrepo_group2: value('gmrepo_markers') ? value('gmrepo_group2') : '',
     primer_status: value('primer_status'), primer_forward: value('primer_forward'), primer_reverse: value('primer_reverse'),
@@ -956,7 +971,22 @@ function databaseStatusText(entry) {
   return `<span class="db-missing">Not installed · ${entry.size_mb ? entry.size_mb + ' MB' : '~220 MB'} download</span>`;
 }
 
+function renderPhylogenyChoice(catalogue) {
+  const select = $('#phylogeny-reference');
+  if (!select || !catalogue) return;
+  const previous = select.value;
+  const refs = catalogue.sepp_references || [];
+  const options = refs.length
+    ? [`<option value="">Best installed reference tree (${escapeHtml(refs[0].label)})</option>`]
+      .concat(refs.map(ref => `<option value="${escapeHtml(ref.file)}">${escapeHtml(ref.label)}</option>`))
+    : ['<option value="">No SEPP reference installed (de novo tree)</option>'];
+  options.push('<option value="denovo">De novo MAFFT + FastTree (single-region data only)</option>');
+  select.innerHTML = options.join('');
+  if ([...select.options].some(option => option.value === previous)) select.value = previous;
+}
+
 function renderDatabases(catalogue) {
+  renderPhylogenyChoice(catalogue);
   const host = $('#db-families');
   if (!host || !catalogue) return;
   const previous = {};
@@ -1476,6 +1506,11 @@ async function init() {
     if (config.defaults.ion_target_reference) $('[name="ion_target_reference"]').value = config.defaults.ion_target_reference;
     if (config.defaults.ion_target_reference_metadata) $('[name="ion_target_reference_metadata"]').value = config.defaults.ion_target_reference_metadata;
     if (config.defaults.ion_target_function_database) $('[name="ion_target_function_database"]').value = config.defaults.ion_target_function_database;
+    // Memory fields start at values this machine can actually schedule.
+    ['memory_medium', 'memory_high'].forEach(name => {
+      const field = $(`[name="${name}"]`);
+      if (field && config.defaults[name]) field.value = config.defaults[name];
+    });
   } catch (error) { $('#engine-status').textContent = 'Backend unavailable'; $('#engine-status').classList.add('error'); }
   updateModeOptions();
   updateMetadataOptions();

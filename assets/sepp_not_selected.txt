@@ -1,0 +1,1 @@
+No SEPP reference selected: the 16S tree is built de novo (MAFFT + FastTree).

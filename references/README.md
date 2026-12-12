@@ -41,6 +41,32 @@ Keep every additional downloaded release under this directory and record its
 release, source, local path, and checksum in a project copy of
 `config/databases.yml`.
 
+## Phylogenetic tree (SEPP reference trees)
+
+The 16S tree is built by placing each ASV onto a curated full-length reference
+tree with SEPP (`qiime fragment-insertion sepp`; Janssen et al. 2018, mSystems).
+This is required for the Ion 16S panel: its ASVs come from several variable
+regions and cannot be aligned to each other, so a de novo tree is not valid.
+
+Download from the QIIME 2 data resources into `references/sepp/`:
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `sepp-refs-silva-128.qza` | 181 MB | `d2806713f1a4f7daf51a26a403c726bbfa1d63db511b4be6f1e497acec0a4950` |
+| `sepp-refs-gg-13-8.qza` | 50 MB | `e252b83d7d5fbf2a9e14e594768e3578b33b557c34e22b6abc83b324689b1360` |
+
+```bash
+mkdir -p references/sepp
+curl -fL -o references/sepp/sepp-refs-silva-128.qza https://data.qiime2.org/classifiers/sepp-ref-dbs/sepp-refs-silva-128.qza
+sha256sum references/sepp/sepp-refs-silva-128.qza
+```
+
+Studio lists every reference in `references/sepp/` and uses the SILVA tree by
+default. On the command line pass `--sepp_reference references/sepp/sepp-refs-silva-128.qza`.
+The pipeline checks the file against the SHA-256 above and records it in the
+tree QC. Without a reference the tree is built de novo (MAFFT + FastTree), which
+is acceptable only for single-region data; the report says so.
+
 ## Combined-panel and generic 16S
 
 Use a QIIME 2-compatible SILVA classifier whose training environment is

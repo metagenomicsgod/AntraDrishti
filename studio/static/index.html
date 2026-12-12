@@ -181,6 +181,10 @@ SRR33285921</textarea>
                 <option value="consensus">Consensus of all selected databases (name kept only to the rank where they agree)</option>
               </select></label>
               <p class="helper">Databases use different names for the same organisms (for example GTDB says Bacillota where SILVA says Firmicutes), so the consensus is often cut back to a higher rank. Pick one main database unless you need the cross-database agreement.</p>
+              <label>Phylogenetic tree<select name="phylogeny_reference" id="phylogeny-reference">
+                <option value="">Best installed reference tree (SEPP)</option>
+              </select></label>
+              <p class="helper" id="phylogeny-help">Each ASV is placed onto a curated full-length 16S reference tree (SEPP). This is required for the Ion 16S panel, where ASVs come from several 16S regions and cannot be aligned to each other. Mitochondria, chloroplasts, eukaryotes and phylum-unassigned ASVs are left out of the tree and of Faith PD/UniFrac, and the report lists how many.</p>
               <details><summary>Custom classifier files (expert)</summary>
                 <p class="helper">A path typed here overrides the database chosen above for that family. The file must be a QIIME 2 classifier compatible with QIIME 2 2026.1 and listed in your database manifest.</p>
                 <div class="form-grid details-grid">

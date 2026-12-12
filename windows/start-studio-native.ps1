@@ -23,6 +23,18 @@ function Test-StudioHealth {
     }
 }
 
+function Stop-UbuntuHostedStudio {
+    # A Studio started inside Ubuntu (studio/start-linux.sh) also answers on localhost:$Port through
+    # WSL port forwarding, but it dies whenever WSL shuts Ubuntu down for being idle. Replace it with
+    # the Windows-hosted server, which does not depend on Ubuntu staying awake.
+    try { $health = Invoke-RestMethod -Uri "$url/api/health" -TimeoutSec 2 } catch { return }
+    if ("$($health.root)" -notmatch '^/') { return }
+    Write-Host "Replacing the Ubuntu-hosted Studio (it stops whenever WSL goes idle) with the Windows-hosted one..."
+    & wsl.exe -- bash -lc "cd '$($health.root)' && ./studio/start-linux.sh --stop" | Out-Host
+    for ($attempt = 0; $attempt -lt 20 -and (Test-StudioHealth); $attempt++) { Start-Sleep -Milliseconds 250 }
+}
+
+Stop-UbuntuHostedStudio
 if (Test-StudioHealth) {
     Write-Host "AntraDrishti Studio is already running at $url" -ForegroundColor Green
     if (-not $NoBrowser) { Start-Process $url }
