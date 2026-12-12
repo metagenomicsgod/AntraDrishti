@@ -4,8 +4,9 @@
 //  2. Tree: SEPP fragment insertion into a full-length reference tree when a SEPP reference is
 //     given (required for multi-region Ion AmpliSeq data, where ASVs from different variable
 //     regions share no alignable positions), otherwise de novo MAFFT + FastTree.
-//  3. QC: placed/unplaced ASVs and reads, long terminal branches, reference checksum, and a
-//     plain statement of whether the tree is suitable for publication.
+//  3. QC: placed/unplaced ASVs and reads, long terminal branches, ASVs placed in a clade of
+//     another phylum than their taxonomy, reference checksum, and a plain statement of whether
+//     the tree is suitable for publication.
 process QIIME2_PHYLOGENY {
     tag "16S phylogeny (${method})"
     label 'process_high'
@@ -26,6 +27,7 @@ process QIIME2_PHYLOGENY {
     path 'phylogeny/phylogeny_qc.json', emit: qc
     path 'phylogeny/offtarget_features.tsv', emit: offtarget
     path 'phylogeny/long_branch_asvs.tsv', emit: long_branches
+    path 'phylogeny/taxonomy_tree_conflicts.tsv', emit: taxonomy_conflicts
     path 'phylogeny/placements.qza', optional: true, emit: placements
 
     script:
@@ -88,7 +90,8 @@ process QIIME2_PHYLOGENY {
       --offtarget-ids phylogeny/offtarget_features.tsv --offtarget-summary phylogeny/offtarget_summary.json \\
       --method ${method} --reference ${sepp_reference} ${region_flag} \\
       --asv-newick phylogeny/asv_tree.nwk --long-branches phylogeny/long_branch_asvs.tsv \\
-      --qc phylogeny/phylogeny_qc.json
+      --qc phylogeny/phylogeny_qc.json \\
+      --taxonomy ${taxonomy} --conflicts phylogeny/taxonomy_tree_conflicts.tsv
     """
 }
 

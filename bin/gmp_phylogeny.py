@@ -246,10 +246,74 @@ def offtarget(taxonomy: Path, ids_out: Path, summary_out: Path, exclude: bool = 
     return result
 
 
+# ---------------------------------------------------------------- name vs tree
+# An ASV is flagged when the smallest clade around it holding at least CONFLICT_MIN_NEIGHBOURS other
+# phylum-classified ASVs is dominated (>= CONFLICT_MIN_SUPPORT) by a phylum other than its own name.
+CONFLICT_MIN_NEIGHBOURS = 5
+CONFLICT_MIN_SUPPORT = 0.8
+CONFLICT_COLUMNS = ["feature_id", "genus", "assigned_phylum", "tree_clade_phylum", "clade_support",
+                    "clade_classified_asvs", "reads"]
+
+
+def placement_conflicts(root: dict | None, taxonomy: dict[str, str]) -> dict[str, dict]:
+    """ASVs whose tree neighbourhood belongs to a different phylum than their taxonomy says."""
+    if not root:
+        return {}
+    phylum = {}
+    for node in tips(root):
+        p = ranks(taxonomy.get(node["name"], "")).get("p", "")
+        if p and p.lower() not in ("unassigned", "unclassified"):
+            phylum[node["name"]] = p
+    order = walk(root)
+    parent = {id(child): node for node in order for child in node["children"]}
+    counts: dict[int, Counter] = {}
+    for node in reversed(order):  # children before parents
+        if node["children"]:
+            total = Counter()
+            for child in node["children"]:
+                total.update(counts[id(child)])
+            counts[id(node)] = total
+        else:
+            p = phylum.get(node["name"])
+            counts[id(node)] = Counter({p: 1}) if p else Counter()
+    result = {}
+    for tip in tips(root):
+        own = phylum.get(tip["name"])
+        if not own:
+            continue
+        node, others = tip, Counter()
+        while id(node) in parent:
+            node = parent[id(node)]
+            others = counts[id(node)].copy()
+            others[own] -= 1
+            if sum(others.values()) >= CONFLICT_MIN_NEIGHBOURS:
+                break
+        n = sum(others.values())
+        if n < CONFLICT_MIN_NEIGHBOURS:
+            continue
+        clade_phylum, k = others.most_common(1)[0]
+        if clade_phylum != own and k / n >= CONFLICT_MIN_SUPPORT:
+            result[tip["name"]] = {"assigned_phylum": own, "tree_clade_phylum": clade_phylum,
+                                   "clade_support": round(k / n, 3), "clade_classified_asvs": n}
+    return result
+
+
+def write_conflicts(path: Path, conflicts: dict[str, dict], taxonomy: dict[str, str], reads: dict[str, float]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, delimiter="\t")
+        writer.writerow(CONFLICT_COLUMNS)
+        for feature, c in sorted(conflicts.items(), key=lambda kv: -reads.get(kv[0], 0.0)):
+            writer.writerow([feature, genus_label(taxonomy.get(feature, "")) or "", c["assigned_phylum"],
+                             c["tree_clade_phylum"], c["clade_support"], c["clade_classified_asvs"],
+                             f"{reads.get(feature, 0.0):.0f}"])
+
+
 # ---------------------------------------------------------------- summarise
 def summarise(tree: Path, full_table: Path, tree_table: Path, offtarget_ids: Path, offtarget_summary: Path,
               method: str, reference: Path | None, multi_region: bool,
-              asv_newick: Path, long_branches: Path, qc_out: Path) -> dict:
+              asv_newick: Path, long_branches: Path, qc_out: Path,
+              taxonomy: Path | None = None, conflicts_out: Path | None = None) -> dict:
     root = parse_newick(tree.read_text(encoding="utf-8"))
     total_tips = len(tips(root))
     _, full = feature_totals(full_table)
@@ -301,6 +365,16 @@ def summarise(tree: Path, full_table: Path, tree_table: Path, offtarget_ids: Pat
     if long_rows:
         warnings.append(f"{len(long_rows)} ASVs sit on very long terminal branches; check them for "
                         "non-16S sequence or chimeras (long_branch_asvs.tsv).")
+    conflicts = None
+    if taxonomy and taxonomy.is_file():
+        tax = load_taxonomy(taxonomy)
+        conflicts = placement_conflicts(asv_root, tax)
+        if conflicts_out:
+            write_conflicts(conflicts_out, conflicts, tax, reads)
+        if conflicts:
+            share = sum(reads.get(f, 0.0) for f in conflicts) / (placed_reads or 1.0)
+            warnings.append(f"{len(conflicts)} ASVs ({share:.1%} of tree reads) sit in a clade of a different phylum "
+                            "than their taxonomy; the name or the placement is doubtful (taxonomy_tree_conflicts.tsv).")
     ref = None
     if reference and reference.is_file():
         digest = sha256(reference)
@@ -329,6 +403,11 @@ def summarise(tree: Path, full_table: Path, tree_table: Path, offtarget_ids: Pat
         "terminal_branch_median": round(statistics.median(lengths), 5) if lengths else None,
         "long_branch_threshold": round(threshold, 4) if threshold else None,
         "long_branch_asvs": len(long_rows),
+        "taxonomy_conflict_asvs": len(conflicts) if conflicts is not None else None,
+        "taxonomy_conflict_reads_share": (round(sum(reads.get(f, 0.0) for f in conflicts) / (placed_reads or 1.0), 4)
+                                          if conflicts is not None else None),
+        "taxonomy_conflict_rule": (f"smallest clade with >= {CONFLICT_MIN_NEIGHBOURS} other classified ASVs, "
+                                   f">= {CONFLICT_MIN_SUPPORT:.0%} of them in another phylum"),
         "valid_for_publication": not reasons,
         "reasons": reasons,
         "warnings": warnings,
@@ -439,6 +518,14 @@ def figure(newick: Path, taxonomy_path: Path, feature_table: Path, metadata: Pat
         groups = {s: "" for s in samples}
     qc = json.loads(qc_path.read_text(encoding="utf-8")) if qc_path and qc_path.is_file() else {}
     genera, info = genus_summary(asv_tree, taxonomy, samples, table, groups)
+    conflicts = placement_conflicts(asv_tree, taxonomy)
+    conflict_asvs = Counter(genus_label(taxonomy.get(f, "")) for f in conflicts)
+    for genus, entry in genera.items():
+        # The figure draws the representative ASV, so its own placement decides the mark.
+        rep = conflicts.get(entry["rep"])
+        entry["conflict"] = ({"tree_phylum": rep["tree_clade_phylum"], "support": rep["clade_support"],
+                              "neighbours": rep["clade_classified_asvs"]} if rep else None)
+        entry["conflict_asvs"] = conflict_asvs.get(genus, 0)
     reps = {entry["rep"]: genus for genus, entry in genera.items()}
     genus_tree = prune(asv_tree, set(reps)) if reps else None
     if genus_tree:
@@ -448,14 +535,17 @@ def figure(newick: Path, taxonomy_path: Path, feature_table: Path, metadata: Pat
     with genus_table.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle, delimiter="\t")
         writer.writerow(["genus", "phylum", "asvs", "reads", "mean_relative_abundance", "prevalence",
-                         "representative_asv"] + [f"mean_relative_abundance_{g}" for g in info["groups"]])
+                         "representative_asv", "representative_tree_clade_phylum", "asvs_in_other_phylum_clade"]
+                        + [f"mean_relative_abundance_{g}" for g in info["groups"]])
         for genus, e in sorted(genera.items(), key=lambda kv: -kv[1]["mean"]):
             writer.writerow([genus, e["phylum"], e["asvs"], e["reads"], f"{e['mean']:.6g}", f"{e['prevalence']:.4g}",
-                             e["rep"]] + [f"{e['groups'][g]:.6g}" for g in info["groups"]])
+                             e["rep"], (e["conflict"] or {}).get("tree_phylum", ""), e["conflict_asvs"]]
+                            + [f"{e['groups'][g]:.6g}" for g in info["groups"]])
     itol_files = write_itol(itol_dir, genus_tree, genera, colours, info["groups"]) if genus_tree else []
     data = {
         "tree": compact(genus_tree) if genus_tree else None,
-        "genera": {g: {k: e[k] for k in ("phylum", "asvs", "reads", "mean", "prevalence", "groups")} for g, e in genera.items()},
+        "genera": {g: {k: e[k] for k in ("phylum", "asvs", "reads", "mean", "prevalence", "groups", "conflict", "conflict_asvs")}
+                   for g, e in genera.items()},
         "colours": colours, "other": OTHER_COLOUR, "groups": info["groups"], "group_column": group_column if complete else "",
         "top": top, "qc": qc, "samples": len(samples),
         "asvs_without_genus": info["asvs_without_genus"], "reads_without_genus_share": info["reads_without_genus_share"],
@@ -463,6 +553,7 @@ def figure(newick: Path, taxonomy_path: Path, feature_table: Path, metadata: Pat
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(render_page(data), encoding="utf-8")
     result = {"figure": output.name, "genera": len(genera), "default_genera_shown": min(top, len(genera)),
+              "genera_placed_in_other_phylum": sorted(g for g, e in genera.items() if e["conflict"]),
               "groups": info["groups"], "asvs_without_genus": info["asvs_without_genus"],
               "reads_without_genus_share": info["reads_without_genus_share"], "itol_files": itol_files,
               "genus_table": genus_table.name}
@@ -528,15 +619,17 @@ function ladder(n){{n.children.forEach(ladder);n.children.sort((a,b)=>count(a)-c
 function chosen(){{const by=document.getElementById('rankby').value,all=Object.keys(D.genera).sort((a,b)=>D.genera[b][by]-D.genera[a][by]||D.genera[b].mean-D.genera[a].mean),n=+topSel.value;return new Set(n?all.slice(0,n):all)}}
 function lay(root){{const leaves=[];(function w(n,d){{n.depth=d;if(!n.children.length)leaves.push(n);n.children.forEach(c=>w(c,d+c.len))}})(root,0);leaves.forEach((l,i)=>l.order=i);(function o(n){{if(n.children.length){{n.children.forEach(o);n.order=(n.children[0].order+n.children[n.children.length-1].order)/2}}}})(root);const maxD=Math.max(...leaves.map(l=>l.depth),1e-9);return{{leaves,maxD}}}}
 function niceScale(maxD){{const target=maxD/5,p=Math.pow(10,Math.floor(Math.log10(target))),m=target/p;return(m>=5?5:m>=2?2:1)*p}}
-function hover(e,g){{const x=D.genera[g],tip=document.getElementById('tip');let h='<strong>'+g+'</strong><br>'+x.phylum+'<br>Mean relative abundance '+pct(x.mean)+'<br>Prevalence '+Math.round(x.prevalence*100)+'% of '+D.samples+' samples<br>'+x.asvs+' ASVs · '+x.reads.toLocaleString()+' reads';D.groups.forEach(k=>h+='<br>'+k+': '+pct(x.groups[k]));tip.innerHTML=h;tip.style.display='block';tip.style.left=Math.min(innerWidth-290,e.clientX+12)+'px';tip.style.top=(e.clientY+12)+'px'}}
+function hover(e,g){{const x=D.genera[g],tip=document.getElementById('tip');let h='<strong>'+g+'</strong><br>'+x.phylum+'<br>Mean relative abundance '+pct(x.mean)+'<br>Prevalence '+Math.round(x.prevalence*100)+'% of '+D.samples+' samples<br>'+x.asvs+' ASVs · '+x.reads.toLocaleString()+' reads';D.groups.forEach(k=>h+='<br>'+k+': '+pct(x.groups[k]));if(x.conflict)h+='<br><strong>⚠ Tree places this ASV among '+x.conflict.tree_phylum+'</strong> ('+Math.round(x.conflict.support*100)+'% of '+x.conflict.neighbours+' nearest classified ASVs); the name or the placement is doubtful.';else if(x.conflict_asvs)h+='<br>'+x.conflict_asvs+' of its ASVs sit in a clade of another phylum.';tip.innerHTML=h;tip.style.display='block';tip.style.left=Math.min(innerWidth-290,e.clientX+12)+'px';tip.style.top=(e.clientY+12)+'px'}}
 function unhover(){{document.getElementById('tip').style.display='none'}}
 function hit(g){{if(!query)return false;return g.toLowerCase().includes(query)||D.genera[g].phylum.toLowerCase().includes(query)}}
+function lab(g){{return D.genera[g].conflict?g+' ⚠':g}}
+function labelWidth(svg,shown,size){{/* widest label actually drawn, so labels never run into the colour columns */const t=el('text',{{'font-size':size,'font-style':'italic','font-weight':'bold'}});svg.append(t);let w=0;[...shown].forEach(g=>{{t.textContent=lab(g);w=Math.max(w,t.getComputedTextLength())}});t.remove();return Math.ceil(w)+14}}
 function tipMark(svg,node,attrs){{const g=node.name,c=el('circle',Object.assign({{r:hit(g)?5:3,fill:colour(g),stroke:hit(g)?'#191919':'#fff','stroke-width':hit(g)?1.5:1}},attrs));c.addEventListener('mousemove',e=>hover(e,g));c.addEventListener('mouseleave',unhover);svg.append(c)}}
-function legend(svg,x,y,shown){{const phyla=[...new Set([...shown].map(g=>D.genera[g].phylum))],items=[];const seen=new Set();Object.keys(D.colours).forEach(p=>{{if(!phyla.includes(p))return;const c=D.colours[p];if(c===D.other){{if(!seen.has('o')){{seen.add('o');items.push(['Other phyla',c])}}}}else items.push([p,c])}});svg.append(el('text',{{x,y,'font-weight':'bold','font-size':12}},'Phylum'));items.forEach(([p,c],i)=>{{svg.append(el('rect',{{x,y:y+10+i*18,width:12,height:12,rx:2,fill:c}}));svg.append(el('text',{{x:x+18,y:y+20+i*18,'font-size':12}},p))}});let yy=y+24+items.length*18;if(D.groups.length&&document.getElementById('r-group').checked){{svg.append(el('text',{{x,y:yy+8,'font-weight':'bold','font-size':12}},'Mean relative abundance'));RAMP.forEach((c,i)=>svg.append(el('rect',{{x:x+i*22,y:yy+16,width:22,height:10,fill:c}})));['0.1%','1%','10%','100%'].forEach((t,i)=>svg.append(el('text',{{x:x+i*(22*RAMP.length/3),y:yy+40,'font-size':10,fill:'#666','text-anchor':'middle'}},t)));svg.append(el('rect',{{x,y:yy+48,width:12,height:10,fill:'#efefef'}}));svg.append(el('text',{{x:x+18,y:yy+57,'font-size':10,fill:'#666'}},'not detected'));yy+=66}}return yy}}
-function drawRect(svg,root,L,shown){{const rows=L.leaves.length,rowH=16,top=34,treeW=520,labelX=40+treeW+12,labelW=170;const showA=document.getElementById('r-abund').checked,showP=document.getElementById('r-prev').checked,showG=D.groups.length&&document.getElementById('r-group').checked;let x=labelX+labelW;const cols={{}};cols.strip=x;x+=16;if(showG){{cols.heat=x;x+=D.groups.length*16+12}}if(showA){{cols.abund=x;x+=150}}if(showP){{cols.prev=x;x+=90}}const legendX=x+20,W=legendX+190,H=Math.max(top+rows*rowH+70,420);svg.setAttribute('viewBox','0 0 '+W+' '+H);svg.setAttribute('width',W);svg.setAttribute('height',H);const X=d=>40+d/L.maxD*treeW,Y=o=>top+o*rowH+rowH/2;(function edges(n){{n.children.forEach(c=>{{svg.append(el('path',{{d:'M'+X(n.depth)+','+Y(c.order)+'V'+Y(c.order)+'M'+X(n.depth)+','+Y(n.children[0].order)+'V'+Y(n.children[n.children.length-1].order)+'M'+X(n.depth)+','+Y(c.order)+'H'+X(c.depth),fill:'none',stroke:'#555','stroke-width':1}}));edges(c)}})}})(root);L.leaves.forEach(l=>{{const y=Y(l.order),g=l.name,e=D.genera[g];svg.append(el('line',{{x1:X(l.depth)+4,x2:labelX-4,y1:y,y2:y,stroke:'#ccc','stroke-dasharray':'1 3'}}));tipMark(svg,l,{{cx:X(l.depth),cy:y}});const t=el('text',{{x:labelX,y:y+4,'font-size':11,'font-style':ital(g),'font-weight':hit(g)?'bold':'normal'}},g);svg.append(t);svg.append(el('rect',{{x:cols.strip,y:y-6,width:10,height:12,rx:2,fill:colour(g)}}));if(showG)D.groups.forEach((k,i)=>svg.append(el('rect',{{x:cols.heat+i*16,y:y-6,width:14,height:12,fill:heat(e.groups[k])}})));if(showA){{const w=Math.max(0,(Math.log10(Math.max(e.mean*100,1e-3))+3)/5*140);svg.append(el('rect',{{x:cols.abund,y:y-4,width:Math.max(w,1),height:8,rx:2,fill:'#257de0'}}))}}if(showP)svg.append(el('rect',{{x:cols.prev,y:y-4,width:Math.max(1,e.prevalence*80),height:8,rx:2,fill:'#666'}}))}});const hy=top-10;if(showG)D.groups.forEach((k,i)=>{{const tx=cols.heat+i*16+7;svg.append(el('text',{{x:tx,y:hy,'font-size':10,transform:'rotate(-45 '+tx+' '+hy+')',fill:'#666'}},k))}});if(showA){{svg.append(el('text',{{x:cols.abund,y:hy-6,'font-size':10,fill:'#666'}},'Mean abundance (log)'));[['0.001%',0],['0.1%',2],['10%',4]].forEach(([t,k])=>svg.append(el('text',{{x:cols.abund+k/5*140,y:top+rows*rowH+14,'font-size':9,fill:'#666','text-anchor':'middle'}},t)))}}if(showP){{svg.append(el('text',{{x:cols.prev,y:hy-6,'font-size':10,fill:'#666'}},'Prevalence'));svg.append(el('text',{{x:cols.prev+80,y:top+rows*rowH+14,'font-size':9,fill:'#666','text-anchor':'end'}},'100%'))}}const s=niceScale(L.maxD),sy=top+rows*rowH+36;svg.append(el('line',{{x1:40,x2:40+s/L.maxD*treeW,y1:sy,y2:sy,stroke:'#191919','stroke-width':1.5}}));svg.append(el('text',{{x:40,y:sy+14,'font-size':10,fill:'#666'}},s+' substitutions per site'));legend(svg,legendX,top,shown)}}
+function legend(svg,x,y,shown){{const phyla=[...new Set([...shown].map(g=>D.genera[g].phylum))],items=[];const seen=new Set();Object.keys(D.colours).forEach(p=>{{if(!phyla.includes(p))return;const c=D.colours[p];if(c===D.other){{if(!seen.has('o')){{seen.add('o');items.push(['Other phyla',c])}}}}else items.push([p,c])}});svg.append(el('text',{{x,y,'font-weight':'bold','font-size':12}},'Phylum'));items.forEach(([p,c],i)=>{{svg.append(el('rect',{{x,y:y+10+i*18,width:12,height:12,rx:2,fill:c}}));svg.append(el('text',{{x:x+18,y:y+20+i*18,'font-size':12}},p))}});let yy=y+24+items.length*18;if([...shown].some(g=>D.genera[g].conflict)){{svg.append(el('text',{{x,y:yy+6,'font-size':11}},'⚠ placed in a clade of another phylum'));yy+=22}}if(D.groups.length&&document.getElementById('r-group').checked){{svg.append(el('text',{{x,y:yy+8,'font-weight':'bold','font-size':12}},'Mean relative abundance'));RAMP.forEach((c,i)=>svg.append(el('rect',{{x:x+i*22,y:yy+16,width:22,height:10,fill:c}})));['0.1%','1%','10%','100%'].forEach((t,i)=>svg.append(el('text',{{x:x+i*(22*RAMP.length/3),y:yy+40,'font-size':10,fill:'#666','text-anchor':'middle'}},t)));svg.append(el('rect',{{x,y:yy+48,width:12,height:10,fill:'#efefef'}}));svg.append(el('text',{{x:x+18,y:yy+57,'font-size':10,fill:'#666'}},'not detected'));yy+=66}}return yy}}
+function drawRect(svg,root,L,shown){{const rows=L.leaves.length,rowH=16,top=34,treeW=520,labelX=40+treeW+12,labelW=labelWidth(svg,shown,11);const showA=document.getElementById('r-abund').checked,showP=document.getElementById('r-prev').checked,showG=D.groups.length&&document.getElementById('r-group').checked;let x=labelX+labelW;const cols={{}};cols.strip=x;x+=16;if(showG){{cols.heat=x;x+=D.groups.length*16+12}}if(showA){{cols.abund=x;x+=150}}if(showP){{cols.prev=x;x+=90}}const legendX=x+20,W=legendX+190,H=Math.max(top+rows*rowH+70,420);svg.setAttribute('viewBox','0 0 '+W+' '+H);svg.setAttribute('width',W);svg.setAttribute('height',H);const X=d=>40+d/L.maxD*treeW,Y=o=>top+o*rowH+rowH/2;(function edges(n){{n.children.forEach(c=>{{svg.append(el('path',{{d:'M'+X(n.depth)+','+Y(c.order)+'V'+Y(c.order)+'M'+X(n.depth)+','+Y(n.children[0].order)+'V'+Y(n.children[n.children.length-1].order)+'M'+X(n.depth)+','+Y(c.order)+'H'+X(c.depth),fill:'none',stroke:'#555','stroke-width':1}}));edges(c)}})}})(root);L.leaves.forEach(l=>{{const y=Y(l.order),g=l.name,e=D.genera[g];svg.append(el('line',{{x1:X(l.depth)+4,x2:labelX-4,y1:y,y2:y,stroke:'#ccc','stroke-dasharray':'1 3'}}));tipMark(svg,l,{{cx:X(l.depth),cy:y}});const t=el('text',{{x:labelX,y:y+4,'font-size':11,'font-style':ital(g),'font-weight':hit(g)?'bold':'normal'}},lab(g));svg.append(t);svg.append(el('rect',{{x:cols.strip,y:y-6,width:10,height:12,rx:2,fill:colour(g)}}));if(showG)D.groups.forEach((k,i)=>svg.append(el('rect',{{x:cols.heat+i*16,y:y-6,width:14,height:12,fill:heat(e.groups[k])}})));if(showA){{const w=Math.max(0,(Math.log10(Math.max(e.mean*100,1e-3))+3)/5*140);svg.append(el('rect',{{x:cols.abund,y:y-4,width:Math.max(w,1),height:8,rx:2,fill:'#257de0'}}))}}if(showP)svg.append(el('rect',{{x:cols.prev,y:y-4,width:Math.max(1,e.prevalence*80),height:8,rx:2,fill:'#666'}}))}});const hy=top-10;if(showG)D.groups.forEach((k,i)=>{{const tx=cols.heat+i*16+7;svg.append(el('text',{{x:tx,y:hy,'font-size':10,transform:'rotate(-45 '+tx+' '+hy+')',fill:'#666'}},k))}});if(showA){{svg.append(el('text',{{x:cols.abund,y:hy-6,'font-size':10,fill:'#666'}},'Mean abundance (log)'));[['0.001%',0],['0.1%',2],['10%',4]].forEach(([t,k])=>svg.append(el('text',{{x:cols.abund+k/5*140,y:top+rows*rowH+14,'font-size':9,fill:'#666','text-anchor':'middle'}},t)))}}if(showP){{svg.append(el('text',{{x:cols.prev,y:hy-6,'font-size':10,fill:'#666'}},'Prevalence'));svg.append(el('text',{{x:cols.prev+80,y:top+rows*rowH+14,'font-size':9,fill:'#666','text-anchor':'end'}},'100%'))}}const s=niceScale(L.maxD),sy=top+rows*rowH+36;svg.append(el('line',{{x1:40,x2:40+s/L.maxD*treeW,y1:sy,y2:sy,stroke:'#191919','stroke-width':1.5}}));svg.append(el('text',{{x:40,y:sy+14,'font-size':10,fill:'#666'}},s+' substitutions per site'));legend(svg,legendX,top,shown)}}
 function fitToContent(svg){{/* grow the canvas so no label is clipped, here or in SVG/PNG downloads */const bg=svg.querySelector('rect');bg.setAttribute('width',0);const b=svg.getBBox(),pad=12,x=Math.floor(Math.min(0,b.x-pad)),y=Math.floor(Math.min(0,b.y-pad)),vb=svg.viewBox.baseVal,w=Math.ceil(Math.max(vb.width,b.x+b.width+pad)-x),h=Math.ceil(Math.max(vb.height,b.y+b.height+pad)-y);svg.setAttribute('viewBox',x+' '+y+' '+w+' '+h);svg.setAttribute('width',w);svg.setAttribute('height',h);Object.entries({{x:x,y:y,width:w,height:h}}).forEach(([k,v])=>bg.setAttribute(k,v))}}
-function drawCircle(svg,root,L,shown){{const n=L.leaves.length,R=Math.max(200,Math.min(420,n*5)),showA=document.getElementById('r-abund').checked,showP=document.getElementById('r-prev').checked,showG=D.groups.length&&document.getElementById('r-group').checked;let r=R+8;const rings={{}};rings.strip=r;r+=12;if(showG){{rings.heat=r;r+=D.groups.length*11+4}}if(showA){{rings.abund=r;r+=40}}if(showP){{rings.prev=r;r+=24}}const labelR=r+6,size=2*(labelR+170),cx=size/2,cy=size/2,W=size+210;svg.setAttribute('viewBox','0 0 '+W+' '+size);svg.setAttribute('width',W);svg.setAttribute('height',size);const A=o=>-Math.PI/2+2*Math.PI*(o+.5)/n*0.98,P=(rad,a)=>[cx+rad*Math.cos(a),cy+rad*Math.sin(a)],Rd=d=>d/L.maxD*R;const arcPath=(rad,a0,a1)=>{{const[x0,y0]=P(rad,a0),[x1,y1]=P(rad,a1);return'M'+x0+','+y0+'A'+rad+','+rad+' 0 '+(a1-a0>Math.PI?1:0)+' 1 '+x1+','+y1}};(function edges(nd){{if(!nd.children.length)return;const a0=A(nd.children[0].order),a1=A(nd.children[nd.children.length-1].order),rr=Rd(nd.depth);if(rr>0)svg.append(el('path',{{d:arcPath(rr,a0,a1),fill:'none',stroke:'#555','stroke-width':1}}));nd.children.forEach(c=>{{const a=A(c.order),[x0,y0]=P(rr,a),[x1,y1]=P(Rd(c.depth),a);svg.append(el('line',{{x1:x0,y1:y0,x2:x1,y2:y1,stroke:'#555','stroke-width':1}}));edges(c)}})}})(root);const seg=(r0,r1,a,fill)=>{{const da=Math.PI*2/n*0.98/2*0.9,[a0,a1]=[a-da,a+da],p=[P(r1,a0),P(r1,a1),P(r0,a1),P(r0,a0)];return el('path',{{d:'M'+p[0]+'A'+r1+','+r1+' 0 0 1 '+p[1]+'L'+p[2]+'A'+r0+','+r0+' 0 0 0 '+p[3]+'Z',fill}})}};L.leaves.forEach(l=>{{const a=A(l.order),g=l.name,e=D.genera[g],[tx,ty]=P(Rd(l.depth),a),[ex,ey]=P(R,a);svg.append(el('line',{{x1:tx,y1:ty,x2:ex,y2:ey,stroke:'#ccc','stroke-dasharray':'1 3'}}));tipMark(svg,l,{{cx:tx,cy:ty}});svg.append(seg(rings.strip,rings.strip+9,a,colour(g)));if(showG)D.groups.forEach((k,i)=>svg.append(seg(rings.heat+i*11,rings.heat+i*11+10,a,heat(e.groups[k]))));if(showA){{const w=Math.max(1,(Math.log10(Math.max(e.mean*100,1e-3))+3)/5*36);svg.append(seg(rings.abund,rings.abund+w,a,'#257de0'))}}if(showP)svg.append(seg(rings.prev,rings.prev+Math.max(1,e.prevalence*20),a,'#666'));const deg=a*180/Math.PI,flip=Math.cos(a)<0,[lx,ly]=P(labelR,a);svg.append(el('text',{{x:lx,y:ly,'font-size':Math.max(8,Math.min(11,900/n)),'font-style':ital(g),'font-weight':hit(g)?'bold':'normal','text-anchor':flip?'end':'start','dominant-baseline':'middle',transform:'rotate('+(flip?deg+180:deg)+' '+lx+' '+ly+')'}},g))}});const s=niceScale(L.maxD),sy=size-24;svg.append(el('line',{{x1:24,x2:24+Rd(s),y1:sy,y2:sy,stroke:'#191919','stroke-width':1.5}}));svg.append(el('text',{{x:24,y:sy+14,'font-size':10,fill:'#666'}},s+' substitutions per site'));let yy=legend(svg,size+10,30,shown);const order=['Phylum'];if(showG)D.groups.forEach(k=>order.push(k));if(showA)order.push('Mean abundance (log)');if(showP)order.push('Prevalence');svg.append(el('text',{{x:size+10,y:yy+12,'font-weight':'bold','font-size':12}},'Rings, inner to outer'));order.forEach((t,i)=>svg.append(el('text',{{x:size+10,y:yy+30+i*15,'font-size':11}},(i+1)+'. '+t)))}}
-function table(shown){{const rows=[...shown].sort((a,b)=>D.genera[b].mean-D.genera[a].mean);let h='<table><tr><th>Genus</th><th>Phylum</th><th>ASVs</th><th>Mean abundance</th><th>Prevalence</th>'+D.groups.map(g=>'<th>'+g+'</th>').join('')+'</tr>';rows.forEach(g=>{{const e=D.genera[g];h+='<tr><td>'+(ital(g)==='italic'?'<i>'+g+'</i>':g)+'</td><td>'+e.phylum+'</td><td>'+e.asvs+'</td><td>'+pct(e.mean)+'</td><td>'+Math.round(e.prevalence*100)+'%</td>'+D.groups.map(k=>'<td>'+pct(e.groups[k])+'</td>').join('')+'</tr>'}});document.getElementById('table').innerHTML=h+'</table>'}}
+function drawCircle(svg,root,L,shown){{const n=L.leaves.length,R=Math.max(200,Math.min(420,n*5)),showA=document.getElementById('r-abund').checked,showP=document.getElementById('r-prev').checked,showG=D.groups.length&&document.getElementById('r-group').checked;let r=R+8;const rings={{}};rings.strip=r;r+=12;if(showG){{rings.heat=r;r+=D.groups.length*11+4}}if(showA){{rings.abund=r;r+=40}}if(showP){{rings.prev=r;r+=24}}const labelR=r+6,size=2*(labelR+170),cx=size/2,cy=size/2,W=size+210;svg.setAttribute('viewBox','0 0 '+W+' '+size);svg.setAttribute('width',W);svg.setAttribute('height',size);const A=o=>-Math.PI/2+2*Math.PI*(o+.5)/n*0.98,P=(rad,a)=>[cx+rad*Math.cos(a),cy+rad*Math.sin(a)],Rd=d=>d/L.maxD*R;const arcPath=(rad,a0,a1)=>{{const[x0,y0]=P(rad,a0),[x1,y1]=P(rad,a1);return'M'+x0+','+y0+'A'+rad+','+rad+' 0 '+(a1-a0>Math.PI?1:0)+' 1 '+x1+','+y1}};(function edges(nd){{if(!nd.children.length)return;const a0=A(nd.children[0].order),a1=A(nd.children[nd.children.length-1].order),rr=Rd(nd.depth);if(rr>0)svg.append(el('path',{{d:arcPath(rr,a0,a1),fill:'none',stroke:'#555','stroke-width':1}}));nd.children.forEach(c=>{{const a=A(c.order),[x0,y0]=P(rr,a),[x1,y1]=P(Rd(c.depth),a);svg.append(el('line',{{x1:x0,y1:y0,x2:x1,y2:y1,stroke:'#555','stroke-width':1}}));edges(c)}})}})(root);const seg=(r0,r1,a,fill)=>{{const da=Math.PI*2/n*0.98/2*0.9,[a0,a1]=[a-da,a+da],p=[P(r1,a0),P(r1,a1),P(r0,a1),P(r0,a0)];return el('path',{{d:'M'+p[0]+'A'+r1+','+r1+' 0 0 1 '+p[1]+'L'+p[2]+'A'+r0+','+r0+' 0 0 0 '+p[3]+'Z',fill}})}};L.leaves.forEach(l=>{{const a=A(l.order),g=l.name,e=D.genera[g],[tx,ty]=P(Rd(l.depth),a),[ex,ey]=P(R,a);svg.append(el('line',{{x1:tx,y1:ty,x2:ex,y2:ey,stroke:'#ccc','stroke-dasharray':'1 3'}}));tipMark(svg,l,{{cx:tx,cy:ty}});svg.append(seg(rings.strip,rings.strip+9,a,colour(g)));if(showG)D.groups.forEach((k,i)=>svg.append(seg(rings.heat+i*11,rings.heat+i*11+10,a,heat(e.groups[k]))));if(showA){{const w=Math.max(1,(Math.log10(Math.max(e.mean*100,1e-3))+3)/5*36);svg.append(seg(rings.abund,rings.abund+w,a,'#257de0'))}}if(showP)svg.append(seg(rings.prev,rings.prev+Math.max(1,e.prevalence*20),a,'#666'));const deg=a*180/Math.PI,flip=Math.cos(a)<0,[lx,ly]=P(labelR,a);svg.append(el('text',{{x:lx,y:ly,'font-size':Math.max(8,Math.min(11,900/n)),'font-style':ital(g),'font-weight':hit(g)?'bold':'normal','text-anchor':flip?'end':'start','dominant-baseline':'middle',transform:'rotate('+(flip?deg+180:deg)+' '+lx+' '+ly+')'}},lab(g)))}});const s=niceScale(L.maxD),sy=size-24;svg.append(el('line',{{x1:24,x2:24+Rd(s),y1:sy,y2:sy,stroke:'#191919','stroke-width':1.5}}));svg.append(el('text',{{x:24,y:sy+14,'font-size':10,fill:'#666'}},s+' substitutions per site'));let yy=legend(svg,size+10,30,shown);const order=['Phylum'];if(showG)D.groups.forEach(k=>order.push(k));if(showA)order.push('Mean abundance (log)');if(showP)order.push('Prevalence');svg.append(el('text',{{x:size+10,y:yy+12,'font-weight':'bold','font-size':12}},'Rings, inner to outer'));order.forEach((t,i)=>svg.append(el('text',{{x:size+10,y:yy+30+i*15,'font-size':11}},(i+1)+'. '+t)))}}
+function table(shown){{const rows=[...shown].sort((a,b)=>D.genera[b].mean-D.genera[a].mean);let h='<table><tr><th>Genus</th><th>Phylum</th><th>ASVs</th><th>Mean abundance</th><th>Prevalence</th><th>Tree placement</th>'+D.groups.map(g=>'<th>'+g+'</th>').join('')+'</tr>';rows.forEach(g=>{{const e=D.genera[g];h+='<tr><td>'+(ital(g)==='italic'?'<i>'+g+'</i>':g)+'</td><td>'+e.phylum+'</td><td>'+e.asvs+'</td><td>'+pct(e.mean)+'</td><td>'+Math.round(e.prevalence*100)+'%</td><td>'+(e.conflict?'⚠ among '+e.conflict.tree_phylum:(e.conflict_asvs?e.conflict_asvs+' ASV(s) elsewhere':'consistent'))+'</td>'+D.groups.map(k=>'<td>'+pct(e.groups[k])+'</td>').join('')+'</tr>'}});document.getElementById('table').innerHTML=h+'</table>'}}
 function render(){{const svg=document.getElementById('fig');svg.textContent='';if(!D.tree){{svg.setAttribute('viewBox','0 0 600 80');svg.append(el('text',{{x:20,y:40}},'No genus-level tree could be drawn (no classified genera in the tree).'));return}}const shown=chosen(),root=prune(build(D.tree),shown);if(!root)return;ladder(root);const L=lay(root);const st=el('style');st.textContent='text{{font-family:Arial,Helvetica,sans-serif;fill:#191919}}';svg.append(st);svg.append(el('rect',{{x:0,y:0,width:'100%',height:'100%',fill:'#fff'}}));(layout==='circular'?drawCircle:drawRect)(svg,root,L,shown);fitToContent(svg);table(shown);const q=D.qc||{{}},off=(q.offtarget||{{}}).asvs||{{}};document.getElementById('caption').textContent='Genus-level tree showing '+shown.size+' of '+Object.keys(D.genera).length+' genera, chosen by '+(document.getElementById('rankby').value==='mean'?'mean relative abundance':'prevalence')+'. Each tip is the most abundant ASV of its genus; branch lengths come from the '+(q.method==='sepp'?'SEPP placement tree':'study tree')+' (substitutions per site). Abundance bars use a log scale; prevalence is the share of samples with the genus detected.'+(D.group_column?' Group heatmap: mean relative abundance per '+D.group_column+' group.':'')+' '+(q.asvs_in_tree!=null?q.asvs_in_tree+' ASVs are in the tree; ':'')+D.asvs_without_genus+' ASVs named above family level only ('+Math.round(D.reads_without_genus_share*100)+'% of tree reads) are not shown.'+(q.offtarget&&q.offtarget.excluded?' Removed before tree building: '+(off.mitochondria||0)+' mitochondria, '+(off.chloroplast||0)+' chloroplast, '+(off.eukaryota||0)+' eukaryote and '+(off.unassigned||0)+' phylum-unassigned ASVs.':'')}}
 document.querySelectorAll('.seg button').forEach(b=>b.onclick=()=>{{layout=b.dataset.layout;document.querySelectorAll('.seg button').forEach(x=>x.classList.toggle('active',x===b));render()}});['top','rankby','r-abund','r-prev','r-group'].forEach(id=>document.getElementById(id).onchange=render);document.getElementById('search').oninput=e=>{{query=e.target.value.trim().toLowerCase();render()}};if(!D.groups.length)document.getElementById('r-group-l').style.display='none';
 function svgText(){{return new XMLSerializer().serializeToString(document.getElementById('fig'))}}function save(blob,name){{const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)}}
@@ -560,6 +653,8 @@ def main() -> int:
     s.add_argument("--reference", type=Path); s.add_argument("--multi-region", action="store_true")
     s.add_argument("--asv-newick", type=Path, required=True); s.add_argument("--long-branches", type=Path, required=True)
     s.add_argument("--qc", type=Path, required=True)
+    s.add_argument("--taxonomy", type=Path, help="consensus taxonomy for the name-versus-tree check")
+    s.add_argument("--conflicts", type=Path, help="TSV of ASVs placed in a clade of another phylum")
     f = sub.add_parser("figure")
     f.add_argument("--newick", type=Path, required=True); f.add_argument("--taxonomy", type=Path, required=True)
     f.add_argument("--feature-table", type=Path, required=True); f.add_argument("--metadata", type=Path)
@@ -573,7 +668,8 @@ def main() -> int:
     elif a.command == "summarise":
         reference = a.reference if a.reference and a.reference.name != "sepp_not_selected.txt" else None
         result = summarise(a.tree, a.full_table, a.tree_table, a.offtarget_ids, a.offtarget_summary, a.method,
-                           reference, a.multi_region, a.asv_newick, a.long_branches, a.qc)
+                           reference, a.multi_region, a.asv_newick, a.long_branches, a.qc,
+                           taxonomy=a.taxonomy, conflicts_out=a.conflicts)
     else:
         metadata = a.metadata if a.metadata and a.metadata.name != "metadata_not_provided.csv" else None
         result = figure(a.newick, a.taxonomy, a.feature_table, metadata, a.group_column, a.qc, a.output,

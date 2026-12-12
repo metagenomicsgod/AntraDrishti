@@ -503,6 +503,11 @@ def phylogeny_section(view: dict) -> str:
                                        ("eukaryota", "eukaryote"), ("unassigned", "phylum-unassigned")))),
         ("Very long terminal branches", f"{_fmt(qc.get('long_branch_asvs'))} ASVs (listed in long_branch_asvs.tsv)"),
     ]
+    if qc.get("taxonomy_conflict_asvs") is not None:
+        share = qc.get("taxonomy_conflict_reads_share") or 0
+        rows.append(("Name disagrees with tree position",
+                     f"{_fmt(qc.get('taxonomy_conflict_asvs'))} ASVs, {share:.1%} of tree reads "
+                     f"({qc.get('taxonomy_conflict_rule', '')}; listed in taxonomy_tree_conflicts.tsv)"))
     table = "".join(f"<tr><th>{_esc(k)}</th><td>{_esc(v)}</td></tr>" for k, v in rows)
     if qc.get("method") == "sepp":
         methods = (f"Amplicon sequence variants were placed into the {ref.get('name', 'SEPP reference')} phylogeny with SEPP "
@@ -755,6 +760,7 @@ def _output_links(
             ("Rooted phylogeny", "16s/phylogeny/phylogeny/rooted_tree.qza", "QIIME 2 tree artifact"),
             ("ASV tree (Newick)", "16s/phylogeny/phylogeny/asv_tree.nwk", "Study ASVs only, true branch lengths"),
             ("Tree QC", "16s/phylogeny/phylogeny/phylogeny_qc.json", "Method, reference checksum, placed and removed ASVs"),
+            ("Name-versus-tree conflicts", "16s/phylogeny/phylogeny/taxonomy_tree_conflicts.tsv", "ASVs placed in a clade of another phylum than their taxonomy"),
             ("Genus tree table", "16s/phylogeny_view/phylogeny_genus_table.tsv", "Genera in the tree with abundance, prevalence and group means"),
             ("iTOL genus tree", "16s/phylogeny_view/itol/genus_tree.nwk", "Load in iTOL with the colour-strip, bar and heatmap files in the same folder"),
         ]
@@ -775,6 +781,7 @@ def _output_links(
                         ("16S rooted phylogeny", "16s/phylogeny/phylogeny/rooted_tree.qza", "QIIME 2 tree artifact"),
             ("ASV tree (Newick)", "16s/phylogeny/phylogeny/asv_tree.nwk", "Study ASVs only, true branch lengths"),
             ("Tree QC", "16s/phylogeny/phylogeny/phylogeny_qc.json", "Method, reference checksum, placed and removed ASVs"),
+            ("Name-versus-tree conflicts", "16s/phylogeny/phylogeny/taxonomy_tree_conflicts.tsv", "ASVs placed in a clade of another phylum than their taxonomy"),
             ("Genus tree table", "16s/phylogeny_view/phylogeny_genus_table.tsv", "Genera in the tree with abundance, prevalence and group means"),
             ("iTOL genus tree", "16s/phylogeny_view/itol/genus_tree.nwk", "Load in iTOL with the colour-strip, bar and heatmap files in the same folder"),
             ("Target Species matrix", "ion/target_species/target_species/target_species_wide.tsv", "Cohort-level target abundances"),
