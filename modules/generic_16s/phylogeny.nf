@@ -131,7 +131,7 @@ process QIIME2_PHYLOGENY_VIEW {
       --newick ${asv_tree} --taxonomy ${taxonomy} --feature-table ${feature_table} \\
       --metadata ${metadata} --group-column ${params.statistics_group_column} --qc ${tree_qc} \\
       --output phylogeny_figure.html --genus-table phylogeny_genus_table.tsv --itol-dir itol \\
-      --top ${params.phylogeny_figure_genera} --merge-summary phylogeny_view_summary.json
+      --top ${params.phylogeny_figure_genera} --merge-summary phylogeny_view_summary.json ${group_order}
     python3 ${projectDir}/bin/gmp_taxonomy_profile.py \\
       --taxonomy ${taxonomy} \\
       --feature-table ${feature_table} \\

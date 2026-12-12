@@ -133,7 +133,13 @@ class SummariseAndFigureTest(unittest.TestCase):
             result = phylo.figure(folder / "asv.nwk", tax, table, meta, "group", folder / "qc.json",
                                   folder / "fig.html", folder / "genus.tsv", folder / "itol", 50, summary)
             self.assertEqual(result["genera"], 2)  # Blautia (2 ASVs) + Bacteroides
-            self.assertEqual(result["groups"], ["Case", "Control"])
+            # Rings follow the study's group order: the sheet's order, or --group-order.
+            self.assertEqual(result["groups"], ["Control", "Case"])
+            self.assertIn("FIELD_LABELS\tControl\tCase", (folder / "itol" / "group_heatmap.txt").read_text())
+            ordered = phylo.figure(folder / "asv.nwk", tax, table, meta, "group", folder / "qc.json",
+                                   folder / "fig2.html", folder / "genus2.tsv", folder / "itol2", 50,
+                                   group_order="Case,Control")
+            self.assertEqual(ordered["groups"], ["Case", "Control"])
             self.assertIn("group_heatmap.txt", result["itol_files"])
             genus_tree = phylo.parse_newick((folder / "itol" / "genus_tree.nwk").read_text())
             self.assertEqual({t["name"] for t in phylo.tips(genus_tree)}, {"Blautia", "Bacteroides"})
