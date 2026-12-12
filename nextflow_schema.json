@@ -31,6 +31,16 @@
     "memory_low": {"type": "string", "default": "4 GB"},
     "memory_medium": {"type": "string", "default": "12 GB"},
     "memory_high": {"type": "string", "default": "14 GB"},
+    "max_memory": {
+      "type": ["string", "null"],
+      "default": null,
+      "description": "Ceiling for any one task's memory request; larger requests are capped. Default: this machine's memory minus 1 GB (measured by activate-linux.sh)"
+    },
+    "max_cpus": {
+      "type": ["integer", "null"],
+      "default": null,
+      "description": "Ceiling for any one task's CPU request; larger requests are capped. Default: this machine's CPU count"
+    },
     "run_picrust2": {
       "type": "boolean",
       "default": true,
@@ -111,6 +121,10 @@
     "gmrepo_markers": {"type": ["string", "null"], "format": "file-path", "description": "GMrepo comparison snapshot TSV from bin/gmp_gmrepo.py fetch"},
     "gmrepo_group1": {"type": ["string", "null"], "description": "Study group matching GMrepo phenotype 1 (for example Health)"},
     "gmrepo_group2": {"type": ["string", "null"], "description": "Study group(s) matching GMrepo phenotype 2 (the disease); comma-separated to compare several with the reference group"},
+    "phylogeny_method": {"type": "string", "enum": ["auto", "sepp", "denovo"], "default": "auto", "description": "16S tree method: SEPP fragment insertion into a reference tree, or de novo MAFFT + FastTree; auto uses SEPP when a reference is given"},
+    "sepp_reference": {"type": ["string", "null"], "description": "SEPP reference database (.qza), e.g. references/sepp/sepp-refs-silva-128.qza; required for a valid tree from multi-region Ion AmpliSeq data"},
+    "phylogeny_exclude_offtarget": {"type": "boolean", "default": true, "description": "Leave mitochondria, chloroplast, eukaryote and phylum-unassigned ASVs out of the tree and tree-based diversity"},
+    "phylogeny_figure_genera": {"type": "integer", "minimum": 5, "default": 50, "description": "Genera shown initially in the publication tree figure (all remain selectable)"},
     "diversity_alpha_view": {
       "type": "string",
       "enum": ["sample", "box", "raincloud", "points"],

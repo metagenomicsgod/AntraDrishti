@@ -180,7 +180,7 @@ class PipelineStructureTests(unittest.TestCase):
 
     def test_phylogenetic_diversity_requires_reviewed_depth(self):
         main = (ROOT / "main.nf").read_text(encoding="utf-8")
-        self.assertIn("GENERIC_16S_PHYLOGENY(GENERIC_16S_SHORT.out.rep_seqs)", main)
+        self.assertRegex(main, r"GENERIC_16S_PHYLOGENY\(\s*GENERIC_16S_SHORT\.out\.rep_seqs,")
         self.assertIn("params.qiime_sampling_depth > 0", main)
 
     def test_functional_branches_and_html_tree_are_connected(self):
@@ -229,6 +229,20 @@ class PipelineStructureTests(unittest.TestCase):
             self.assertIn(f"params.{name}", config)
         self.assertIn("params.memory_medium = '12 GB'", config)
         self.assertIn("params.memory_high = '14 GB'", config)
+
+    def test_task_requests_are_capped_to_the_machine_not_refused(self):
+        # Without a cap Nextflow refuses e.g. a 20 GB request on a 19.5 GB WSL VM.
+        config = (ROOT / "nextflow.config").read_text(encoding="utf-8")
+        self.assertIn("resourceLimits", config)
+        self.assertIn("System.getenv('GMP_MAX_MEMORY')", config)
+        self.assertIn("System.getenv('GMP_MAX_CPUS')", config)
+        self.assertIn("params.max_memory = null", config)
+        activate = (ROOT / "activate-linux.sh").read_text(encoding="utf-8")
+        self.assertIn('export GMP_MAX_MEMORY="${mem_limit_gb} GB"', activate)
+        self.assertIn('export GMP_MAX_CPUS="$(nproc)"', activate)
+        schema = json.loads((ROOT / "nextflow_schema.json").read_text(encoding="utf-8"))
+        self.assertIn("max_memory", schema["properties"])
+        self.assertIn("max_cpus", schema["properties"])
 
     def test_multiqc_output_matches_named_report_directory(self):
         module = (ROOT / "modules/shared/multiqc.nf").read_text(encoding="utf-8")

@@ -76,6 +76,12 @@ workflow {
         if (!(params.taxonomy_primary in ['consensus'] + primary_classifiers.keySet())) {
             error "--taxonomy_primary must be consensus, silva, gtdb_ssu, greengenes2 or ncbi_refseq_16s"
         }
+        if (!(params.phylogeny_method in ['auto', 'sepp', 'denovo'])) {
+            error "--phylogeny_method must be auto, sepp or denovo"
+        }
+        if (params.phylogeny_method == 'sepp' && !params.sepp_reference) {
+            error "--phylogeny_method sepp needs --sepp_reference (e.g. references/sepp/sepp-refs-silva-128.qza)"
+        }
         if (params.gmrepo_markers && !(params.gmrepo_group1 && params.gmrepo_group2)) {
             error "--gmrepo_markers needs --gmrepo_group1 and --gmrepo_group2: the study groups matching the GMrepo phenotypes"
         }
@@ -148,6 +154,12 @@ workflow {
         target_species_report_inputs = channel.empty()
         group_summary_inputs = channel.empty()
         analysis_metadata = metadata_file
+        sepp_reference_file = params.sepp_reference \
+            ? file(params.sepp_reference, checkIfExists: true) \
+            : file("${projectDir}/assets/sepp_not_selected.txt", checkIfExists: true)
+        phylogeny_method = params.phylogeny_method == 'auto' \
+            ? (params.sepp_reference ? 'sepp' : 'denovo') \
+            : params.phylogeny_method
         if (metadata_present) {
             EXPAND_LIBRARY_METADATA(metadata_file, validation.samplesheet)
             analysis_metadata = EXPAND_LIBRARY_METADATA.out.expanded
@@ -157,11 +169,20 @@ workflow {
         }
         if (analysis_mode == 'generic_16s') {
             GENERIC_16S_SHORT(analysis_libraries)
-            GENERIC_16S_PHYLOGENY(GENERIC_16S_SHORT.out.rep_seqs)
-            GENERIC_16S_PHYLOGENY_VIEW(
-                GENERIC_16S_PHYLOGENY.out.rooted,
+            GENERIC_16S_PHYLOGENY(
+                GENERIC_16S_SHORT.out.rep_seqs,
+                GENERIC_16S_SHORT.out.asv_table,
                 GENERIC_16S_SHORT.out.consensus_taxonomy,
-                GENERIC_16S_SHORT.out.asv_table_tsv
+                sepp_reference_file,
+                false,
+                phylogeny_method
+            )
+            GENERIC_16S_PHYLOGENY_VIEW(
+                GENERIC_16S_PHYLOGENY.out.newick,
+                GENERIC_16S_PHYLOGENY.out.qc,
+                GENERIC_16S_SHORT.out.consensus_taxonomy,
+                GENERIC_16S_SHORT.out.asv_table_tsv,
+                diversity_metadata
             )
             GENERIC_16S_PANEL_OVERLAY(
                 GENERIC_16S_SHORT.out.consensus_taxonomy,
@@ -199,7 +220,7 @@ workflow {
                 .mix(phylogeny_report_inputs)
             if (metadata_present && params.qiime_sampling_depth > 0) {
                 GENERIC_16S_CORE_DIVERSITY(
-                    GENERIC_16S_SHORT.out.asv_table,
+                    GENERIC_16S_PHYLOGENY.out.table,
                     GENERIC_16S_PHYLOGENY.out.rooted,
                     EXPAND_LIBRARY_METADATA.out.qiime
                 )
@@ -229,11 +250,20 @@ workflow {
         }
         if (analysis_mode == 'combined_16s_target_panel') {
             ION_AMPLISEQ(analysis_libraries)
-            ION_16S_PHYLOGENY(ION_AMPLISEQ.out.ion_16s_sequences)
-            ION_16S_PHYLOGENY_VIEW(
-                ION_16S_PHYLOGENY.out.rooted,
+            ION_16S_PHYLOGENY(
+                ION_AMPLISEQ.out.ion_16s_sequences,
+                ION_AMPLISEQ.out.ion_16s_table,
                 ION_AMPLISEQ.out.ion_16s_consensus_taxonomy,
-                ION_AMPLISEQ.out.ion_16s_table_tsv
+                sepp_reference_file,
+                true,
+                phylogeny_method
+            )
+            ION_16S_PHYLOGENY_VIEW(
+                ION_16S_PHYLOGENY.out.newick,
+                ION_16S_PHYLOGENY.out.qc,
+                ION_AMPLISEQ.out.ion_16s_consensus_taxonomy,
+                ION_AMPLISEQ.out.ion_16s_table_tsv,
+                diversity_metadata
             )
             ION_16S_PANEL_OVERLAY(
                 ION_AMPLISEQ.out.ion_16s_consensus_taxonomy,
@@ -272,7 +302,7 @@ workflow {
             }
             if (metadata_present && params.qiime_sampling_depth > 0) {
                 ION_16S_CORE_DIVERSITY(
-                    ION_AMPLISEQ.out.ion_16s_table,
+                    ION_16S_PHYLOGENY.out.table,
                     ION_16S_PHYLOGENY.out.rooted,
                     EXPAND_LIBRARY_METADATA.out.qiime
                 )

@@ -136,6 +136,12 @@ medium, `14 GB` high). Override `memory_low`, `memory_medium`, and
 `memory_high` in `params.yml` or on the command line for larger Linux/HPC
 systems.
 
+No task is ever refused for asking more than the machine has: `source
+./activate-linux.sh` measures this machine (memory minus 1 GB, and its CPU count)
+and Nextflow caps any larger request to that (`process.resourceLimits`). Set
+`--max_memory` / `--max_cpus` to choose the ceiling yourself, for example on an
+HPC login node whose size differs from the compute nodes.
+
 Run a deployment check before production analysis:
 
 ```bash
@@ -204,6 +210,28 @@ nextflow run main.nf \
   --outdir results \
   -profile conda
 ```
+
+### Phylogenetic tree
+
+ASVs are placed onto a curated full-length 16S reference tree with SEPP
+(`--sepp_reference references/sepp/sepp-refs-silva-128.qza`; see
+`references/README.md`). This is required for Ion 16S panel data, whose ASVs come
+from several variable regions and cannot be aligned to each other. Without a
+reference the tree is built de novo (MAFFT + FastTree), and the report marks it
+not suitable for publication when the data are multi-region.
+
+- Mitochondria, chloroplasts, eukaryotes and phylum-unassigned ASVs are left out
+  of the tree, Faith PD and UniFrac (`--phylogeny_exclude_offtarget false` keeps
+  them); the taxonomy tables keep them and the report lists the counts.
+- `16s/phylogeny/phylogeny/phylogeny_qc.json`: method, reference checksum, placed
+  and unplaced ASVs and reads, long terminal branches, and whether the tree is
+  suitable for publication.
+- `16s/phylogeny_view/phylogeny_figure.html`: genus-level tree with true branch
+  lengths and a scale bar, clades coloured by phylum, rings for mean abundance,
+  prevalence and group means; SVG/PNG download. `itol/` holds the same tree and
+  annotation files for iTOL.
+- The former dendrograms are built from taxonomic names, so the report now calls
+  them "Taxonomy hierarchy", not a phylogeny.
 
 ### Comparison with published disease markers (GMrepo, optional)
 

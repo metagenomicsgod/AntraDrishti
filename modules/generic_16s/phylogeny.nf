@@ -1,43 +1,115 @@
+// 16S phylogeny.
+//  1. Off-target ASVs (mitochondria, chloroplast, eukaryotes, phylum-unassigned) are left out
+//     of the tree and of tree-based diversity (taxonomy tables keep them; counts are reported).
+//  2. Tree: SEPP fragment insertion into a full-length reference tree when a SEPP reference is
+//     given (required for multi-region Ion AmpliSeq data, where ASVs from different variable
+//     regions share no alignable positions), otherwise de novo MAFFT + FastTree.
+//  3. QC: placed/unplaced ASVs and reads, long terminal branches, reference checksum, and a
+//     plain statement of whether the tree is suitable for publication.
 process QIIME2_PHYLOGENY {
-    tag '16S phylogenetic tree'
-    label 'process_medium'
+    tag "16S phylogeny (${method})"
+    label 'process_high'
     publishDir "${params.outdir}/16s/phylogeny", mode: 'copy'
 
     input:
     path sequences
+    path table
+    path taxonomy
+    path sepp_reference
+    val multi_region
+    val method
 
     output:
-    path 'phylogeny/aligned_rep_seqs.qza', emit: aligned
-    path 'phylogeny/masked_aligned_rep_seqs.qza', emit: masked
-    path 'phylogeny/unrooted_tree.qza', emit: unrooted
     path 'phylogeny/rooted_tree.qza', emit: rooted
+    path 'phylogeny/phylogeny_table.qza', emit: table
+    path 'phylogeny/asv_tree.nwk', emit: newick
+    path 'phylogeny/phylogeny_qc.json', emit: qc
+    path 'phylogeny/offtarget_features.tsv', emit: offtarget
+    path 'phylogeny/long_branch_asvs.tsv', emit: long_branches
+    path 'phylogeny/placements.qza', optional: true, emit: placements
 
     script:
+    def keep = params.phylogeny_exclude_offtarget ? '' : '--keep-offtarget'
+    def region_flag = multi_region ? '--multi-region' : ''
     """
     mkdir -p phylogeny
-    qiime phylogeny align-to-tree-mafft-fasttree \
-      --i-sequences ${sequences} \
-      --o-alignment phylogeny/aligned_rep_seqs.qza \
-      --o-masked-alignment phylogeny/masked_aligned_rep_seqs.qza \
-      --o-tree phylogeny/unrooted_tree.qza \
-      --o-rooted-tree phylogeny/rooted_tree.qza
+    python3 ${projectDir}/bin/gmp_phylogeny.py offtarget --taxonomy ${taxonomy} \\
+      --ids-out phylogeny/offtarget_features.tsv --summary phylogeny/offtarget_summary.json ${keep}
+    if [ \$(tail -n +2 phylogeny/offtarget_features.tsv | wc -l) -gt 0 ]; then
+      qiime feature-table filter-seqs --i-data ${sequences} \\
+        --m-metadata-file phylogeny/offtarget_features.tsv --p-exclude-ids \\
+        --o-filtered-data phylogeny/tree_input_sequences.qza
+      qiime feature-table filter-features --i-table ${table} \\
+        --m-metadata-file phylogeny/offtarget_features.tsv --p-exclude-ids \\
+        --o-filtered-table phylogeny/tree_input_table.qza
+    else
+      cp ${sequences} phylogeny/tree_input_sequences.qza
+      cp ${table} phylogeny/tree_input_table.qza
+    fi
+
+    if [ "${method}" = "sepp" ]; then
+      # SEPP places fragments with pplacer. Its static binary crashes on kernels without the
+      # vsyscall page (e.g. recent WSL2 kernels); stop with a clear message instead of a silent
+      # SEPP failure, and never fall back to an invalid de novo tree.
+      if ! pplacer --version > /dev/null 2>&1; then
+        echo "ERROR: pplacer (used by SEPP) does not run on this system (exit \$(pplacer --version > /dev/null 2>&1; echo \$?))." >&2
+        echo "On WSL2 add 'kernelCommandLine = vsyscall=emulate' under [wsl2] in %UserProfile%\\.wslconfig and run 'wsl --shutdown'." >&2
+        exit 1
+      fi
+      qiime fragment-insertion sepp \\
+        --i-representative-sequences phylogeny/tree_input_sequences.qza \\
+        --i-reference-database ${sepp_reference} \\
+        --p-threads ${task.cpus} \\
+        --o-tree phylogeny/rooted_tree.qza \\
+        --o-placements phylogeny/placements.qza
+      qiime fragment-insertion filter-features \\
+        --i-table phylogeny/tree_input_table.qza \\
+        --i-tree phylogeny/rooted_tree.qza \\
+        --o-filtered-table phylogeny/phylogeny_table.qza \\
+        --o-removed-table phylogeny/unplaced_table.qza
+    else
+      qiime phylogeny align-to-tree-mafft-fasttree \\
+        --i-sequences phylogeny/tree_input_sequences.qza \\
+        --p-n-threads ${task.cpus} \\
+        --o-alignment phylogeny/aligned_rep_seqs.qza \\
+        --o-masked-alignment phylogeny/masked_aligned_rep_seqs.qza \\
+        --o-tree phylogeny/unrooted_tree.qza \\
+        --o-rooted-tree phylogeny/rooted_tree.qza
+      cp phylogeny/tree_input_table.qza phylogeny/phylogeny_table.qza
+    fi
+
+    qiime tools export --input-path phylogeny/rooted_tree.qza --output-path exported_tree
+    qiime tools export --input-path ${table} --output-path exported_full
+    biom convert -i exported_full/feature-table.biom -o full_table.tsv --to-tsv
+    qiime tools export --input-path phylogeny/phylogeny_table.qza --output-path exported_tree_table
+    biom convert -i exported_tree_table/feature-table.biom -o tree_table.tsv --to-tsv
+    python3 ${projectDir}/bin/gmp_phylogeny.py summarise \\
+      --tree exported_tree/tree.nwk --full-table full_table.tsv --tree-table tree_table.tsv \\
+      --offtarget-ids phylogeny/offtarget_features.tsv --offtarget-summary phylogeny/offtarget_summary.json \\
+      --method ${method} --reference ${sepp_reference} ${region_flag} \\
+      --asv-newick phylogeny/asv_tree.nwk --long-branches phylogeny/long_branch_asvs.tsv \\
+      --qc phylogeny/phylogeny_qc.json
     """
 }
 
 process QIIME2_PHYLOGENY_VIEW {
-    tag '16S HTML phylogeny viewer'
+    tag '16S tree figure and taxonomy hierarchy'
     label 'process_low'
     publishDir "${params.outdir}/16s/phylogeny_view", mode: 'copy'
 
     input:
-    path rooted_tree
+    path asv_tree
+    path tree_qc
     path taxonomy
     path feature_table
+    path metadata
 
     output:
+    path 'phylogeny_figure.html', emit: figure
     path 'phylogeny_tree.html', emit: html
     path 'taxonomy_profile.html', emit: taxonomy_html
-    path 'rooted_tree.nwk', emit: newick
+    path 'phylogeny_genus_table.tsv', emit: genus_table
+    path 'itol/*', emit: itol
     path 'phylogeny_view_summary.json', emit: summary
     path 'taxonomy_abundance/taxonomy_rank_abundance.tsv', emit: abundance_table
     path 'taxonomy_abundance/sample_read_totals.tsv', emit: read_totals
@@ -45,18 +117,21 @@ process QIIME2_PHYLOGENY_VIEW {
 
     script:
     """
-    qiime tools export --input-path ${rooted_tree} --output-path exported_tree
-    cp exported_tree/tree.nwk rooted_tree.nwk
-    python3 ${projectDir}/bin/gmp_tree_view.py \
-      --newick rooted_tree.nwk \
-      --taxonomy ${taxonomy} \
-      --feature-table ${feature_table} \
-      --output phylogeny_tree.html \
+    python3 ${projectDir}/bin/gmp_tree_view.py \\
+      --newick ${asv_tree} \\
+      --taxonomy ${taxonomy} \\
+      --feature-table ${feature_table} \\
+      --output phylogeny_tree.html \\
       --summary phylogeny_view_summary.json
-    python3 ${projectDir}/bin/gmp_taxonomy_profile.py \
-      --taxonomy ${taxonomy} \
-      --feature-table ${feature_table} \
-      --output taxonomy_profile.html \
+    python3 ${projectDir}/bin/gmp_phylogeny.py figure \\
+      --newick ${asv_tree} --taxonomy ${taxonomy} --feature-table ${feature_table} \\
+      --metadata ${metadata} --group-column ${params.statistics_group_column} --qc ${tree_qc} \\
+      --output phylogeny_figure.html --genus-table phylogeny_genus_table.tsv --itol-dir itol \\
+      --top ${params.phylogeny_figure_genera} --merge-summary phylogeny_view_summary.json
+    python3 ${projectDir}/bin/gmp_taxonomy_profile.py \\
+      --taxonomy ${taxonomy} \\
+      --feature-table ${feature_table} \\
+      --output taxonomy_profile.html \\
       --abundance-output-dir taxonomy_abundance
     """
 }

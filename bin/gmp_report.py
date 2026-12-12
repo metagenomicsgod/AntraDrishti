@@ -465,6 +465,64 @@ def _format_group_sizes(value: object) -> str:
     return str(value) if value not in (None, "") else "—"
 
 
+SEPP_CITATION = ("Janssen S, et al. Phylogenetic placement of exact amplicon sequences improves associations "
+                 "with clinical information. mSystems 2018;3:e00021-18.")
+DENOVO_CITATION = ("Katoh K, Standley DM. MAFFT. Mol Biol Evol 2013;30:772-780; Price MN, et al. "
+                   "FastTree 2. PLoS One 2010;5:e9490.")
+
+
+def phylogeny_section(view: dict) -> str:
+    """Phylogenetic tree (real tree, QC, methods text) followed by the taxonomy hierarchy views."""
+    qc = view.get("tree_qc") or {}
+    fig = view.get("tree_figure") or {}
+    hierarchy = f"""<section aria-labelledby="taxonomy-hierarchy"><h2 id="taxonomy-hierarchy">Taxonomy hierarchy</h2>
+        <div class="panel"><p class="note">Built from the taxonomic names, not from sequence similarity: rank-aligned rectangular and circular dendrograms plus an abundance-weighted Krona view · {_fmt(view.get('named_tips', view.get('tips')))} classified ASVs. Use the phylogenetic tree above for evolutionary relationships.</p>
+        <iframe class="tree-view" title="Interactive taxonomy hierarchy" src="16s/phylogeny_view/phylogeny_tree.html" loading="lazy"></iframe>
+        <p><a href="16s/phylogeny_view/phylogeny_tree.html">Open the taxonomy hierarchy in a full page</a></p></div></section>"""
+    if not qc:
+        # Results from before the tree QC existed: the only view is the taxonomy hierarchy.
+        return hierarchy
+    off = qc.get("offtarget") or {}
+    off_asvs, off_reads = off.get("asvs") or {}, off.get("reads") or {}
+    ref = qc.get("reference") or {}
+    if qc.get("valid_for_publication"):
+        status = '<p class="note"><strong>Tree QC passed.</strong></p>'
+    else:
+        status = ('<div class="warning"><strong>This tree is not suitable for publication.</strong> '
+                  + " ".join(_esc(r) for r in qc.get("reasons", [])) + "</div>")
+    warnings = "".join(f"<li>{_esc(w)}</li>" for w in qc.get("warnings", []))
+    rows = [
+        ("Method", qc.get("method_text")),
+        ("Reference", f"{ref.get('name')} · sha256 {ref.get('sha256', '')[:16]}…" if ref else "None (de novo)"),
+        ("ASVs in the tree", f"{_fmt(qc.get('asvs_in_tree'))} of {_fmt(qc.get('asvs_total'))}"),
+        ("On-target reads in the tree", f"{float(qc.get('on_target_reads_in_tree') or 0):.1%}"),
+        ("Not placed on the reference", f"{_fmt(qc.get('asvs_unplaced'))} ASVs · {_fmt(qc.get('reads_unplaced'))} reads"),
+        ("Removed before the tree" if off.get("excluded", True) else "Flagged (kept in the tree)",
+         " · ".join(f"{label} {_fmt(off_asvs.get(key, 0))} ASVs / {_fmt(off_reads.get(key, 0))} reads"
+                    for key, label in (("mitochondria", "mitochondria"), ("chloroplast", "chloroplast"),
+                                       ("eukaryota", "eukaryote"), ("unassigned", "phylum-unassigned")))),
+        ("Very long terminal branches", f"{_fmt(qc.get('long_branch_asvs'))} ASVs (listed in long_branch_asvs.tsv)"),
+    ]
+    table = "".join(f"<tr><th>{_esc(k)}</th><td>{_esc(v)}</td></tr>" for k, v in rows)
+    if qc.get("method") == "sepp":
+        methods = (f"Amplicon sequence variants were placed into the {ref.get('name', 'SEPP reference')} phylogeny with SEPP "
+                   "(q2-fragment-insertion); ASVs that could not be placed were excluded from tree-based analyses. "
+                   "Mitochondrial, chloroplast, eukaryotic and phylum-unassigned ASVs were removed before placement. "
+                   f"Citation: {SEPP_CITATION}")
+    else:
+        methods = ("Amplicon sequence variants were aligned with MAFFT and a tree was inferred with FastTree "
+                   "(q2-phylogeny align-to-tree-mafft-fasttree), midpoint rooted. "
+                   f"Citation: {DENOVO_CITATION}")
+    genera = fig.get("genera")
+    figure = ("" if not fig else
+              f"""<iframe class="tree-view" title="Genus-level phylogenetic tree with abundance rings" src="16s/phylogeny_view/phylogeny_figure.html" loading="lazy"></iframe>
+        <p><a href="16s/phylogeny_view/phylogeny_figure.html">Open the tree figure in a full page</a> · {_fmt(genera)} genera · SVG and PNG downloads in the figure · Newick and iTOL files in Downloads.</p>""")
+    return f"""<section aria-labelledby="phylogeny"><h2 id="phylogeny">Phylogenetic tree</h2>
+        <div class="panel">{status}{figure}
+        <table><tbody>{table}</tbody></table>{f'<ul class="note">{warnings}</ul>' if warnings else ''}
+        <p class="note"><strong>Methods text:</strong> {_esc(methods)}</p></div></section>""" + hierarchy
+
+
 def _lookup(report: dict, needle: str) -> list[dict]:
     return [item for item in report["summaries"] if needle in Path(item["file"]).name and isinstance(item["data"], dict)]
 
@@ -695,6 +753,10 @@ def _output_links(
             ("Taxonomy counts and percentages", "16s/phylogeny_view/taxonomy_abundance/taxonomy_rank_abundance.tsv", "Every rank with absolute read counts and relative abundance"),
             ("Target-panel overlay", "16s/panel_overlay/panel_overlay/panel_species_detection.tsv", "Panel organisms supported by broad 16S taxonomy"),
             ("Rooted phylogeny", "16s/phylogeny/phylogeny/rooted_tree.qza", "QIIME 2 tree artifact"),
+            ("ASV tree (Newick)", "16s/phylogeny/phylogeny/asv_tree.nwk", "Study ASVs only, true branch lengths"),
+            ("Tree QC", "16s/phylogeny/phylogeny/phylogeny_qc.json", "Method, reference checksum, placed and removed ASVs"),
+            ("Genus tree table", "16s/phylogeny_view/phylogeny_genus_table.tsv", "Genera in the tree with abundance, prevalence and group means"),
+            ("iTOL genus tree", "16s/phylogeny_view/itol/genus_tree.nwk", "Load in iTOL with the colour-strip, bar and heatmap files in the same folder"),
         ]
         functional_links = {
             "ko": ("Annotated PICRUSt2 KO profile", "16s/function/picrust2/tables/ko_abundance_annotated.tsv", "Predicted KEGG Ortholog abundance with names"),
@@ -710,6 +772,11 @@ def _output_links(
             ("16S consensus taxonomy", "16s/taxonomy_consensus/taxonomy_consensus/consensus_taxonomy.tsv", "Taxonomic assignments"),
             ("16S taxonomy counts and percentages", "16s/phylogeny_view/taxonomy_abundance/taxonomy_rank_abundance.tsv", "Every rank with absolute read counts and relative abundance"),
             ("16S target-panel overlay", "16s/panel_overlay/panel_overlay/panel_species_detection.tsv", "Panel organisms supported by 16S taxonomy"),
+                        ("16S rooted phylogeny", "16s/phylogeny/phylogeny/rooted_tree.qza", "QIIME 2 tree artifact"),
+            ("ASV tree (Newick)", "16s/phylogeny/phylogeny/asv_tree.nwk", "Study ASVs only, true branch lengths"),
+            ("Tree QC", "16s/phylogeny/phylogeny/phylogeny_qc.json", "Method, reference checksum, placed and removed ASVs"),
+            ("Genus tree table", "16s/phylogeny_view/phylogeny_genus_table.tsv", "Genera in the tree with abundance, prevalence and group means"),
+            ("iTOL genus tree", "16s/phylogeny_view/itol/genus_tree.nwk", "Load in iTOL with the colour-strip, bar and heatmap files in the same folder"),
             ("Target Species matrix", "ion/target_species/target_species/target_species_wide.tsv", "Cohort-level target abundances"),
             ("Target Species raw counts", "ion/target_species/target_species/target_species_raw_counts.tsv", "Unnormalized supporting read counts"),
             ("Target Species diversity", "statistics/ion_target_species/diversity_view/diversity_profile.html", "Independent T-pool alpha and beta diversity"),
@@ -1097,10 +1164,7 @@ def render_html(report: dict) -> str:
 
     if mode in {"generic_16s", COMBINED_PANEL_MODE}:
         tree = phylogeny_items[0]["data"] if phylogeny_items else {}
-        phylogeny_html = f"""<section aria-labelledby="phylogeny"><h2 id="phylogeny">Phylogenetic tree</h2>
-        <div class="panel"><p class="note">Three interactive taxonomy views · rank-aligned rectangular and circular dendrograms plus an abundance-weighted Krona view · {_fmt(tree.get('named_tips', tree.get('tips')))} classified ASVs.</p>
-        <iframe class="tree-view" title="Interactive organism-labelled 16S phylogenetic trees" src="16s/phylogeny_view/phylogeny_tree.html" loading="lazy"></iframe>
-        <p><a href="16s/phylogeny_view/phylogeny_tree.html">Open the tree in a full page</a></p></div></section>"""
+        phylogeny_html = phylogeny_section(tree)
     else:
         phylogeny_html = ""
     provenance_summary = {

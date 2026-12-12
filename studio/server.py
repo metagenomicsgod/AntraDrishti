@@ -451,6 +451,37 @@ def database_install_state(classifier_id: str) -> dict[str, Any]:
     return state
 
 
+SEPP_DIR = ROOT / "references" / "sepp"
+SEPP_LABELS = {
+    "sepp-refs-silva-128.qza": "SILVA 128 reference tree (SEPP)",
+    "sepp-refs-gg-13-8.qza": "Greengenes 13_8 reference tree (SEPP)",
+}
+SEPP_PREFERENCE = ["sepp-refs-silva-128.qza", "sepp-refs-gg-13-8.qza"]
+
+
+def sepp_references() -> list[dict[str, str]]:
+    """Installed SEPP reference trees, preferred first."""
+    if not SEPP_DIR.is_dir():
+        return []
+    found = [path for path in SEPP_DIR.glob("*.qza") if path.is_file()]
+    found.sort(key=lambda p: (SEPP_PREFERENCE.index(p.name) if p.name in SEPP_PREFERENCE else 99, p.name))
+    return [{"file": p.name, "path": str(p), "label": SEPP_LABELS.get(p.name, p.name)} for p in found]
+
+
+def phylogeny_choice(payload: dict[str, Any]) -> dict[str, str]:
+    """Studio tree choice -> Nextflow params. '' = best installed reference, 'denovo', or a reference file name."""
+    choice = str(payload.get("phylogeny_reference", "") or "").strip()
+    installed = sepp_references()
+    if choice == "denovo":
+        return {"phylogeny_method": "denovo"}
+    if choice:
+        match = next((ref for ref in installed if ref["file"] == choice), None)
+        if not match:
+            raise ValueError(f"SEPP reference '{choice}' is not installed in references/sepp/.")
+        return {"phylogeny_method": "sepp", "sepp_reference": match["path"]}
+    return {"phylogeny_method": "sepp", "sepp_reference": installed[0]["path"]} if installed else {"phylogeny_method": "denovo"}
+
+
 def database_catalogue() -> dict[str, Any]:
     catalogue = classifiers().catalogue_status()
     for entry in catalogue["classifiers"]:
@@ -458,6 +489,7 @@ def database_catalogue() -> dict[str, Any]:
         if install.get("status") == "running":
             entry["status"] = "installing"
         entry["install"] = install
+    catalogue["sepp_references"] = sepp_references()
     return catalogue
 
 
@@ -1077,6 +1109,15 @@ def validate_payload(payload: dict[str, Any], check_files: bool = True) -> dict[
                                 "sequences several 16S regions, so many ASVs will be unclassified.")
             if entry["experimental"]:
                 warnings.append(f"{entry['label']} is marked experimental by QIIME 2. {entry['notes']}")
+        try:
+            tree = phylogeny_choice(payload)
+        except ValueError as error:
+            issues.append(str(error))
+        else:
+            if tree["phylogeny_method"] == "denovo" and mode == COMBINED_PANEL_MODE:
+                warnings.append("Phylogenetic tree: no SEPP reference is used. Ion 16S panel ASVs come from several "
+                                "16S regions, so a de novo tree is not valid for publication and Faith PD/UniFrac "
+                                "are unreliable. Choose a SEPP reference tree.")
         primary = str(payload.get("taxonomy_primary", "") or "").strip()
         if primary:
             primary_params = {"silva": "silva_classifier", "gtdb_ssu": "gtdb_ssu_classifier",
@@ -1222,19 +1263,46 @@ def to_wsl_path(path: Path | str) -> str:
     return f"/mnt/{match.group(1).lower()}/{match.group(2).replace(chr(92), '/')}"
 
 
+def machine_limits() -> dict[str, Any]:
+    """Largest memory/CPU request one task may make on this machine (WSL allocation minus 1 GB)."""
+    try:
+        total_gb = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 1024 ** 3
+    except (AttributeError, ValueError, OSError):
+        total_gb = 0.0
+    memory_gb = max(2, int(total_gb) - 1) if total_gb else 0
+    return {"memory_gb": memory_gb, "cpus": os.cpu_count() or 0}
+
+
+def memory_defaults() -> dict[str, str]:
+    """Studio's memory defaults, never larger than this machine can schedule."""
+    limit = machine_limits()["memory_gb"] or 20
+    return {
+        "memory_low": f"{min(4, limit)} GB",
+        "memory_medium": f"{min(16, limit)} GB",
+        "memory_high": f"{min(20, limit)} GB",
+    }
+
+
 def create_params(payload: dict[str, Any], run_dir: Path) -> dict[str, Any]:
     result_dir = run_dir / "results"
+    defaults = memory_defaults()
+    limits = machine_limits()
     params: dict[str, Any] = {
         "input": str(run_dir / "samplesheet.csv"),
         "outdir": str(result_dir),
         "analysis_mode": canonical_analysis_mode(payload["analysis_mode"]),
         "read_type": payload.get("read_type", "short"),
         "database_manifest": str(ROOT / "config" / "databases.yml"),
-        "memory_low": payload.get("memory_low", "4 GB"),
-        "memory_medium": payload.get("memory_medium", "16 GB"),
-        "memory_high": payload.get("memory_high", "20 GB"),
+        "memory_low": payload.get("memory_low") or defaults["memory_low"],
+        "memory_medium": payload.get("memory_medium") or defaults["memory_medium"],
+        "memory_high": payload.get("memory_high") or defaults["memory_high"],
         "picrust2_max_features": int(payload.get("picrust2_max_features", 2000)),
     }
+    # Recorded in params.json; Nextflow caps any larger request to these instead of refusing the task.
+    if limits["memory_gb"]:
+        params["max_memory"] = f"{limits['memory_gb']} GB"
+    if limits["cpus"]:
+        params["max_cpus"] = limits["cpus"]
     if payload.get("metadata_enabled"):
         params["metadata"] = str(run_dir / "metadata.csv")
     optional = [
@@ -1259,6 +1327,7 @@ def create_params(payload: dict[str, Any], run_dir: Path) -> dict[str, Any]:
         primary = str(payload.get("taxonomy_primary", "") or "").strip()
         if primary:
             params["taxonomy_primary"] = primary
+        params.update(phylogeny_choice(payload))
         module = classifiers()
         chosen = {}
         for family, classifier_id in selected_databases(payload).items():
@@ -2442,8 +2511,9 @@ class StudioHandler(BaseHTTPRequestHandler):
                         "ion_target_reference_metadata": str(ion_metadata) if ion_metadata.exists() else "",
                         "ion_target_function_database": str(ion_function_database) if ion_function_database.exists() else "",
                         "database_manifest": str(ROOT / "config" / "databases.yml"),
-                        "memory_low": "4 GB", "memory_medium": "16 GB", "memory_high": "20 GB",
+                        **memory_defaults(),
                     },
+                    "machine_limits": machine_limits(),
                     "databases": database_catalogue(),
                 })
             elif path == "/api/databases":
