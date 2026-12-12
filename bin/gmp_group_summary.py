@@ -604,15 +604,11 @@ def sample_heatmap(rows: list[dict], samples: list[str], groups: Groups, peak: f
     height = label_bottom + 50
     parts = [f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="{esc(title)}" class="heatmap" data-export-name="{esc(title)}" '
              f'style="max-width:{width * 1.25:.0f}px">']
-    x = left
-    for group in groups.order:
-        members = [s for s in samples if groups.of(s) == group]
-        if not members:
-            continue
-        span = cell * len(members)
-        parts.append(f'<rect x="{x}" y="{top - 14}" width="{span - 1}" height="6" fill="{groups.color(group)}"/>'
-                     f'<text x="{x + span / 2:.1f}" y="{top - 20}" class="label" text-anchor="middle" style="font-weight:bold">{esc(group)}</text>')
-        x += span
+    from gmp_group_bands import runs, svg_bands
+    sample_groups = [groups.of(s) or "No group" for s in samples]
+    parts.append(svg_bands([(g, left + a * cell, left + (b + 1) * cell - 1) for g, a, b in runs(sample_groups)],
+                           {g: groups.color(g) for g in groups.order}, top - 22,
+                           counts={g: sample_groups.count(g) for g in set(sample_groups)}))
     for r, row in enumerate(rows):
         y = top + r * cell
         parts.append(f'<text x="{left - 6}" y="{y + 12}" class="label" text-anchor="end" style="font-style:italic">{esc(row["species"][:38])}</text>')
@@ -686,7 +682,6 @@ def render_sections(summary: dict, groups: Groups) -> dict[str, str]:
         genera = [row["taxon"] for row in s16["genus"][:10]]
         lookup = {row["taxon"]: row for row in s16["genus"]}
         group_columns = [(g, g, {t: lookup[t]["groups"][g]["mean_percent"] for t in genera}) for g in order]
-        sample_columns = [(short(s), groups.of(s), {t: lookup[t]["sample_percent"].get(s, 0.0) for t in genera}) for s in s16["included"]]
         def taxon_table(rows: list[dict], name: str) -> str:
             peak = max((row["groups"][g]["mean_percent"] for row in rows for g in order), default=1)
             body = "".join(
@@ -703,7 +698,7 @@ def render_sections(summary: dict, groups: Groups) -> dict[str, str]:
         parts["sixteen_s"] = (f'''<section id="sixteen-s"><h2>16S community by group</h2>
         <div class="callout"><strong>Samples left out for low depth (&lt; {s16["min_reads"]:,} reads):</strong> {esc(excluded)}</div>
         <h3>Mean genus composition per group</h3>{stacked_bars(group_columns, genera, groups, "Mean genus composition per group")}
-        <h3>Genus composition per sample, grouped</h3>{stacked_bars(sample_columns, genera, groups, "Genus composition per sample")}
+        <p class="note">Per-sample composition at every rank, ordered and colour-coded by group, is in the Taxonomic composition explorer.</p>
         <h3>Alpha diversity per group</h3><p class="note">Every included sample was rarefied to {s16["rarefaction_depth"]:,} reads (fixed seed) before counting observed ASVs and Shannon diversity. Median (interquartile range).</p>
         <div class="table-wrap"><table data-export-name="16S alpha diversity by group"><thead><tr><th>Group</th><th>Samples</th><th>Observed ASVs</th><th>Shannon</th></tr></thead><tbody>{alpha_rows}</tbody></table></div>
         <h3>Phyla</h3>{taxon_table(s16["phylum"], "Phylum")}
@@ -965,6 +960,31 @@ def gmrepo_compact(section: dict) -> dict:
     return compact
 
 
+PICRUST_VIEW_TABLES = (("ko", "ko_abundance_annotated.tsv"), ("ec", "ec_abundance_annotated.tsv"),
+                       ("metacyc_pathway_abundance", "metacyc_pathway_abundance_annotated.tsv"))
+
+
+def grouped_function_views(results: Path, groups: Groups, output: Path) -> dict[str, str]:
+    """Functional profile pages with samples ordered by group under one band per group.
+
+    Drawn here, where the metadata is available, so PICRUSt2 itself never reruns for a display change.
+    """
+    from gmp_function_view import render as render_function
+    pages = {}
+    picrust = {label: path for label, name in PICRUST_VIEW_TABLES if (path := first(results, name))}
+    if "metacyc_pathway_abundance" in picrust:
+        render_function("PICRUSt2", "predicted", picrust, output / "picrust2_functional_profile.html", groups)
+        pages["picrust2"] = "picrust2_functional_profile.html"
+    target = {}
+    for path in sorted(results.rglob("*_potential.tsv")):
+        target.setdefault(path.name[: -len(".tsv")], path)
+    if target:
+        render_function("Target Species reference-functional potential", "predicted", target,
+                        output / "target_functional_profile.html", groups)
+        pages["target"] = "target_functional_profile.html"
+    return pages
+
+
 def run(results: Path, metadata: Path, output: Path, group_column: str, group_order: list[str] | None,
         min_16s_reads: int, min_target_reads: int, seed: int, gmrepo_markers: Path | None = None,
         gmrepo_group1: str = "", gmrepo_group2: str | list[str] = "", permutations: int = 999) -> dict:
@@ -1001,6 +1021,7 @@ def run(results: Path, metadata: Path, output: Path, group_column: str, group_or
         (output / name).write_text(document, encoding="utf-8")
     compact = {key: value for key, value in summary.items() if key not in {"sixteen_s", "target_species", "functions"}}
     compact["workbook"] = "group_summary.xlsx"
+    compact["function_views"] = grouped_function_views(results, groups, output)
     compact["pages"] = {key: name for key, name in (("sixteen_s", "group_16s.html"), ("target_species", "group_target.html"),
                                                    ("functions", "group_function.html")) if name in pages}
     compact["sections"] = {

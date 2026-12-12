@@ -242,6 +242,7 @@ class WiringTest(unittest.TestCase):
         self.assertIn("gmp_phylogeny.py figure", module)
         self.assertIn("--conflicts phylogeny/taxonomy_tree_conflicts.tsv", module)
         self.assertIn("emit: taxonomy_conflicts", module)
+        self.assertIn("--metadata ${metadata} --group-column '${params.statistics_group_column}' ${group_order}", module)
         main = (ROOT / "main.nf").read_text()
         self.assertIn("ION_16S_PHYLOGENY.out.table", main)  # UniFrac/Faith use the filtered tree table
         self.assertIn("GENERIC_16S_PHYLOGENY.out.table", main)

@@ -119,6 +119,7 @@ process QIIME2_PHYLOGENY_VIEW {
     path 'taxonomy_abundance/taxonomy_abundance_summary.json', emit: abundance_summary
 
     script:
+    def group_order = params.statistics_group_order ? "--group-order '${params.statistics_group_order}'" : ''
     """
     python3 ${projectDir}/bin/gmp_tree_view.py \\
       --newick ${asv_tree} \\
@@ -135,7 +136,8 @@ process QIIME2_PHYLOGENY_VIEW {
       --taxonomy ${taxonomy} \\
       --feature-table ${feature_table} \\
       --output taxonomy_profile.html \\
-      --abundance-output-dir taxonomy_abundance
+      --abundance-output-dir taxonomy_abundance \\
+      --metadata ${metadata} --group-column '${params.statistics_group_column}' ${group_order}
     """
 }
 
