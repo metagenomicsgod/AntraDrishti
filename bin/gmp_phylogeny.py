@@ -418,7 +418,7 @@ def summarise(tree: Path, full_table: Path, tree_table: Path, offtarget_ids: Pat
 
 # ---------------------------------------------------------------- figure
 def genus_summary(asv_tree: dict, taxonomy: dict[str, str], samples: list[str], table: dict[str, list[float]],
-                  groups: dict[str, str]) -> tuple[dict, dict]:
+                  groups: dict[str, str], group_order: list[str] | None = None) -> tuple[dict, dict]:
     in_tree = {node["name"] for node in tips(asv_tree)}
     sample_totals = [sum(col) for col in zip(*table.values())] if table else []
     per_genus = defaultdict(lambda: {"reads": [0.0] * len(samples), "asvs": 0, "phyla": Counter(), "rep": None, "rep_reads": -1.0})
@@ -438,7 +438,9 @@ def genus_summary(asv_tree: dict, taxonomy: dict[str, str], samples: list[str], 
         entry["phyla"][ranks(taxonomy.get(feature, "")).get("p", "Unknown")] += total
         if total > entry["rep_reads"]:
             entry["rep"], entry["rep_reads"] = feature, total
-    group_names = sorted({g for g in groups.values() if g})
+    present = {g for g in groups.values() if g}
+    # The study's group order (as in every other chart), then any remaining groups alphabetically.
+    group_names = [g for g in (group_order or []) if g in present] + sorted(present - set(group_order or []))
     genera = {}
     for genus, entry in per_genus.items():
         rel = [r / t if t else 0.0 for r, t in zip(entry["reads"], sample_totals)]
@@ -504,8 +506,15 @@ def write_itol(directory: Path, genus_tree: dict, genera: dict, colours: dict, g
 
 def figure(newick: Path, taxonomy_path: Path, feature_table: Path, metadata: Path | None, group_column: str,
            qc_path: Path | None, output: Path, genus_table: Path, itol_dir: Path, top: int,
-           merge_summary: Path | None = None) -> dict:
+           merge_summary: Path | None = None, group_order: str = "") -> dict:
     asv_tree = parse_newick(newick.read_text(encoding="utf-8"))
+    order: list[str] = []
+    if metadata:
+        try:  # same order as the study-group summary: --group-order, else first appearance in the sheet
+            from gmp_group_summary import Groups
+            order = Groups(metadata, group_column, [g for g in group_order.split(",") if g.strip()] or None).order
+        except (ImportError, ValueError):
+            order = []
     taxonomy = load_taxonomy(taxonomy_path)
     samples, table = read_table(feature_table)
     groups, complete = read_groups(metadata, samples, group_column)
@@ -517,7 +526,7 @@ def figure(newick: Path, taxonomy_path: Path, feature_table: Path, metadata: Pat
     if not complete:
         groups = {s: "" for s in samples}
     qc = json.loads(qc_path.read_text(encoding="utf-8")) if qc_path and qc_path.is_file() else {}
-    genera, info = genus_summary(asv_tree, taxonomy, samples, table, groups)
+    genera, info = genus_summary(asv_tree, taxonomy, samples, table, groups, order)
     conflicts = placement_conflicts(asv_tree, taxonomy)
     conflict_asvs = Counter(genus_label(taxonomy.get(f, "")) for f in conflicts)
     for genus, entry in genera.items():
@@ -662,6 +671,7 @@ def main() -> int:
     f.add_argument("--output", type=Path, required=True); f.add_argument("--genus-table", type=Path, required=True)
     f.add_argument("--itol-dir", type=Path, required=True); f.add_argument("--top", type=int, default=50)
     f.add_argument("--merge-summary", type=Path)
+    f.add_argument("--group-order", default="", help="comma-separated group order (default: order in the metadata sheet)")
     a = parser.parse_args()
     if a.command == "offtarget":
         result = offtarget(a.taxonomy, a.ids_out, a.summary, exclude=not a.keep_offtarget)
@@ -673,7 +683,7 @@ def main() -> int:
     else:
         metadata = a.metadata if a.metadata and a.metadata.name != "metadata_not_provided.csv" else None
         result = figure(a.newick, a.taxonomy, a.feature_table, metadata, a.group_column, a.qc, a.output,
-                        a.genus_table, a.itol_dir, a.top, a.merge_summary)
+                        a.genus_table, a.itol_dir, a.top, a.merge_summary, a.group_order)
     print(json.dumps(result, indent=2))
     return 0
 
