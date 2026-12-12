@@ -191,6 +191,12 @@ class PipelineStructureTests(unittest.TestCase):
         self.assertIn("gmp_phylo_diversity.py", module)
         self.assertIn('name="qiime_sampling_depth"', (ROOT / "studio/static/index.html").read_text(encoding="utf-8"))
 
+    def test_target_species_pool_has_no_diversity_view(self):
+        # A fixed panel of selected organisms is not a community: no alpha/beta diversity for it.
+        main = (ROOT / "main.nf").read_text(encoding="utf-8")
+        self.assertNotIn("ION_TARGET_DIVERSITY_VIEW", main)
+        self.assertNotIn("ion_target_species/diversity_view", (ROOT / "bin/gmp_report.py").read_text(encoding="utf-8"))
+
     def test_functional_branches_and_html_tree_are_connected(self):
         main = (ROOT / "main.nf").read_text(encoding="utf-8")
         report = (ROOT / "bin/gmp_report.py").read_text(encoding="utf-8")
