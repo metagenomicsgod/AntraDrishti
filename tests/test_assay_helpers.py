@@ -368,6 +368,37 @@ class AssayHelperTests(unittest.TestCase):
             self.assertIn("Target Species Pool functional context", document)
             self.assertIn("PICRUSt2 was not enabled for this execution", document)
 
+    def test_target_heatmap_pools_each_group_over_assessable_libraries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "validation_summary.json").write_text('{"samples": 3, "libraries": 6, "errors": 0, "status": "PASS"}')
+            (tmp / "run_provenance.json").write_text(json.dumps({"parameters": {
+                "analysis_mode": "ion_ampliseq_microbiome_health", "read_type": "short", "run_picrust2": False}}))
+            target = tmp / "ion" / "target_species" / "target_species"
+            target.mkdir(parents=True)
+            header = "feature_id\tS1_TARGET_SPECIES\tS2_TARGET_SPECIES\tS3_TARGET_SPECIES\n"
+            (target / "target_species_raw_counts.tsv").write_text(header + "Akkermansia muciniphila\t10\t0\t5\n")
+            (target / "target_species_wide.tsv").write_text(header + "Akkermansia muciniphila\t0.4\t0\t0.1\n")
+            groups = tmp / "statistics" / "group_summary"
+            groups.mkdir(parents=True)
+            (groups / "group_summary.json").write_text(json.dumps({
+                "status": "AVAILABLE", "group_column": "group",
+                "groups": [{"name": "Case", "color": "#0d5b48", "samples": 2}, {"name": "Control", "color": "#c0622b", "samples": 1}],
+                "sample_order": ["S1", "S2", "S3"], "sample_groups": {"S1": "Case", "S2": "Case", "S3": "Control"},
+                # S2 had too few panel reads: it must not count as an absence in the Case mean.
+                "sections": {"target_species": {"status": "AVAILABLE", "min_panel_reads": 1000,
+                                                "assessable": ["S1_TARGET_SPECIES", "S3_TARGET_SPECIES"]}},
+            }))
+            document = render_html(collect_report(tmp))
+        heatmap = document.split('class="target-heatmap"')[1].split("</table>")[0]
+        self.assertIn(">mean, n=1<", heatmap)
+        self.assertEqual(heatmap.count('class="pooled-col'), 4)  # two header cells, two value cells
+        self.assertIn("Case group mean of 1 libraries: 40.00000%", heatmap)  # S1 only, not (0.4 + 0) / 2
+        self.assertIn("Control group mean of 1 libraries: 10.00000%", heatmap)
+        self.assertLess(heatmap.index(">mean, n="), heatmap.index(">S1<"))  # pooled columns come first
+        self.assertIn("pooled-last", heatmap)
+        self.assertIn("libraries with at least 1,000 panel reads", document)
+
     def test_report_html_prioritizes_results_and_collapses_provenance(self):
         report = {
             "generated_at_utc": "2026-07-12T12:00:00+00:00",
