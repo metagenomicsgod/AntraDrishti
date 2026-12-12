@@ -146,6 +146,76 @@ class SummariseAndFigureTest(unittest.TestCase):
             self.assertEqual(merged["tree_figure"]["genera"], 2)
 
 
+class PlacementConflictTest(unittest.TestCase):
+    """An ASV whose tree neighbours belong to another phylum than its name is flagged."""
+
+    def taxonomy(self):
+        tax = {f"b{i}": "d__Bacteria; p__Bacteroidota; c__Bacteroidia; o__Bacteroidales; f__Bacteroidaceae; g__Bacteroides"
+               for i in range(6)}
+        tax.update({f"p{i}": "d__Bacteria; p__Pseudomonadota; c__Gammaproteobacteria; o__Burkholderiales; "
+                             "f__Comamonadaceae; g__Comamonas" for i in range(6)})
+        # A Bacillota name placed inside the Pseudomonadota clade, as Lactococcus was in the SEPP test run.
+        tax["odd"] = "d__Bacteria; p__Bacillota; c__Bacilli; o__Lactobacillales; f__Streptococcaceae; g__Lactococcus"
+        return tax
+
+    TREE = "((b0:0.1,b1:0.1,b2:0.1,b3:0.1,b4:0.1,b5:0.1):0.2,(p0:0.1,p1:0.1,p2:0.1,(p3:0.1,odd:0.05):0.02,p4:0.1,p5:0.1):0.2);"
+
+    def test_misplaced_asv_is_flagged_and_consistent_ones_are_not(self):
+        conflicts = phylo.placement_conflicts(phylo.parse_newick(self.TREE), self.taxonomy())
+        self.assertEqual(set(conflicts), {"odd"})
+        self.assertEqual(conflicts["odd"]["assigned_phylum"], "Bacillota")
+        self.assertEqual(conflicts["odd"]["tree_clade_phylum"], "Pseudomonadota")
+        self.assertEqual(conflicts["odd"]["clade_support"], 1.0)
+        self.assertGreaterEqual(conflicts["odd"]["clade_classified_asvs"], phylo.CONFLICT_MIN_NEIGHBOURS)
+
+    def test_mixed_or_small_neighbourhoods_are_not_flagged(self):
+        tax = self.taxonomy()
+        # Only 3 classified neighbours in the whole tree: too few to judge.
+        self.assertEqual(phylo.placement_conflicts(phylo.parse_newick("(odd:0.1,(p0:0.1,p1:0.1,p2:0.1):0.1);"), tax), {})
+        # Neighbours split 50/50 between phyla: below the 80% support rule.
+        mixed = "((odd:0.1,(b0:0.1,b1:0.1,b2:0.1,p0:0.1,p1:0.1,p2:0.1):0.1):0.1,(b3:0.1,b4:0.1):0.1);"
+        self.assertNotIn("odd", phylo.placement_conflicts(phylo.parse_newick(mixed), tax))
+
+    def test_summary_qc_and_figure_report_the_conflict(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            tax = self.taxonomy()
+            (folder / "tax.tsv").write_text("feature_id\tconsensus_taxonomy\n" + "".join(f"{k}\t{v}\n" for k, v in tax.items()))
+            table = "#OTU ID\tS1_16S\tS2_16S\n" + "".join(f"{k}\t10\t5\n" for k in tax)
+            (folder / "table.tsv").write_text(table); (folder / "tree_table.tsv").write_text(table)
+            (folder / "tree.nwk").write_text(self.TREE)
+            (folder / "ids.tsv").write_text("feature-id\tofftarget_class\n")
+            (folder / "off.json").write_text(json.dumps({"excluded": True, "flagged": {}}))
+            qc = phylo.summarise(folder / "tree.nwk", folder / "table.tsv", folder / "tree_table.tsv", folder / "ids.tsv",
+                                 folder / "off.json", "sepp", None, True, folder / "asv.nwk", folder / "long.tsv",
+                                 folder / "qc.json", taxonomy=folder / "tax.tsv", conflicts_out=folder / "conflicts.tsv")
+            self.assertEqual(qc["taxonomy_conflict_asvs"], 1)
+            self.assertAlmostEqual(qc["taxonomy_conflict_reads_share"], round(1 / 13, 4))
+            self.assertTrue(any("clade of a different phylum" in w for w in qc["warnings"]))
+            rows = (folder / "conflicts.tsv").read_text().splitlines()
+            self.assertEqual(rows[0].split("\t"), phylo.CONFLICT_COLUMNS)
+            self.assertEqual(rows[1].split("\t")[:4], ["odd", "Lactococcus", "Bacillota", "Pseudomonadota"])
+            result = phylo.figure(folder / "asv.nwk", folder / "tax.tsv", folder / "table.tsv", None, "group",
+                                  folder / "qc.json", folder / "fig.html", folder / "genus.tsv", folder / "itol", 50)
+            self.assertEqual(result["genera_placed_in_other_phylum"], ["Lactococcus"])
+            self.assertIn("placed in a clade of another phylum", (folder / "fig.html").read_text(encoding="utf-8"))
+            genus_rows = {r.split("\t")[0]: r.split("\t") for r in (folder / "genus.tsv").read_text().splitlines()}
+            self.assertEqual(genus_rows["Lactococcus"][7], "Pseudomonadota")
+            self.assertEqual(genus_rows["Comamonas"][7], "")
+
+
+class LabelLayoutTest(unittest.TestCase):
+    def test_rectangular_tree_sizes_label_column_to_the_longest_name(self):
+        source = (ROOT / "bin" / "gmp_phylogeny.py").read_text(encoding="utf-8")
+        self.assertIn("labelW=labelWidth(svg,shown,11)", source)
+        self.assertNotIn("labelW=170", source)
+
+    def test_taxonomy_dendrogram_labels_sit_above_their_edge(self):
+        source = (ROOT / "bin" / "gmp_tree_view.py").read_text(encoding="utf-8")
+        self.assertIn("y:n.children.length?n.y-5:n.y+3", source)
+        self.assertIn("paint-order:stroke", source)
+
+
 class ReportTest(unittest.TestCase):
     def test_section(self):
         report = load("gmp_report", ROOT / "bin" / "gmp_report.py")
@@ -170,6 +240,8 @@ class WiringTest(unittest.TestCase):
         self.assertIn("qiime fragment-insertion sepp", module)
         self.assertIn("--p-exclude-ids", module)
         self.assertIn("gmp_phylogeny.py figure", module)
+        self.assertIn("--conflicts phylogeny/taxonomy_tree_conflicts.tsv", module)
+        self.assertIn("emit: taxonomy_conflicts", module)
         main = (ROOT / "main.nf").read_text()
         self.assertIn("ION_16S_PHYLOGENY.out.table", main)  # UniFrac/Faith use the filtered tree table
         self.assertIn("GENERIC_16S_PHYLOGENY.out.table", main)
