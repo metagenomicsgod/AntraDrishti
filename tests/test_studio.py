@@ -497,6 +497,41 @@ class StudioHelpersTest(unittest.TestCase):
         self.assertIsNone(result["suggestion"])
         self.assertIn("inconclusive", result["message"])
 
+    def test_windows_run_files_get_wsl_paths_for_nextflow(self):
+        # Studio on Windows hands the run to Nextflow inside Ubuntu, which cannot open C:\ paths.
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            (run_dir / "params.json").write_text(json.dumps({
+                "input": "C:\\Projects\\AntraDrishti\\studio-data\\runs\\r1\\samplesheet.csv",
+                "silva_classifier": "C:\\Projects\\AntraDrishti\\references\\silva.qza",
+                "analysis_mode": "generic_16s", "qiime_sampling_depth": 6000, "statistics_group_column": "group",
+            }), encoding="utf-8")
+            (run_dir / "samplesheet.csv").write_text(
+                "sample_id,r1,r2,bam,primer_status\n"
+                "S1,E:\\data\\S1_R1.fastq.gz,E:\\data\\S1_R2.fastq.gz,,already_trimmed\n", encoding="utf-8")
+            (run_dir / "databases.yml").write_text(
+                'silva:\n  release: "138"\n  path: "C:\\\\Projects\\\\AntraDrishti\\\\references\\\\silva.qza"\n',
+                encoding="utf-8")
+            changed = studio_server.convert_run_files_for_wsl(run_dir, backup=True)
+            params = json.loads((run_dir / "params.json").read_text(encoding="utf-8"))
+            sheet = (run_dir / "samplesheet.csv").read_text(encoding="utf-8")
+            manifest = (run_dir / "databases.yml").read_text(encoding="utf-8")
+            backups = sorted(path.name for path in run_dir.glob("*.windows-paths.bak"))
+            original_params = json.loads((run_dir / "params.json.windows-paths.bak").read_text(encoding="utf-8"))
+            again = studio_server.convert_run_files_for_wsl(run_dir, backup=True)
+        self.assertEqual(sorted(changed), ["databases.yml", "params.json", "samplesheet.csv"])
+        self.assertEqual(params["input"], "/mnt/c/Projects/AntraDrishti/studio-data/runs/r1/samplesheet.csv")
+        self.assertEqual(params["silva_classifier"], "/mnt/c/Projects/AntraDrishti/references/silva.qza")
+        self.assertEqual(params["qiime_sampling_depth"], 6000)
+        self.assertEqual(params["statistics_group_column"], "group")
+        self.assertIn("/mnt/e/data/S1_R1.fastq.gz,/mnt/e/data/S1_R2.fastq.gz", sheet)
+        self.assertIn('path: "/mnt/c/Projects/AntraDrishti/references/silva.qza"', manifest)
+        self.assertIn('release: "138"', manifest)
+        self.assertEqual(backups, ["databases.yml.windows-paths.bak", "params.json.windows-paths.bak",
+                                   "samplesheet.csv.windows-paths.bak"])
+        self.assertTrue(original_params["input"].startswith("C:\\"))
+        self.assertEqual(again, [])  # already converted: nothing changes, backups untouched
+
     def test_parallel_requests_split_an_interleaved_file_once(self):
         # The page sends validation and primer detection together; both must get the same copies.
         from concurrent.futures import ThreadPoolExecutor

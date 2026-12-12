@@ -1399,6 +1399,76 @@ def to_wsl_path(path: Path | str) -> str:
     return f"/mnt/{match.group(1).lower()}/{match.group(2).replace(chr(92), '/')}"
 
 
+WINDOWS_PATH = re.compile(r"^[A-Za-z]:[\\/]")
+
+
+def _wsl_value(value: Any) -> Any:
+    if isinstance(value, str) and WINDOWS_PATH.match(value):
+        return to_wsl_path(value)
+    if isinstance(value, list):
+        return [_wsl_value(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _wsl_value(item) for key, item in value.items()}
+    return value
+
+
+def convert_run_files_for_wsl(run_dir: Path, backup: bool = False) -> list[str]:
+    """Rewrite Windows paths in a run's pipeline inputs as /mnt/<drive>/ paths.
+
+    Studio on Windows hands the run to Nextflow inside Ubuntu (WSL), which cannot open
+    C:\\ paths. Converts params.json, samplesheet.csv (r1, r2, bam) and the run's
+    databases.yml. With backup=True each changed file is first copied to
+    <name>.windows-paths.bak (never overwriting an existing backup). Returns changed names.
+    """
+    changed: list[str] = []
+
+    def save(path: Path, text: str) -> None:
+        if backup:
+            copy = path.with_name(path.name + ".windows-paths.bak")
+            if not copy.exists():
+                shutil.copy2(path, copy)
+        path.write_text(text, encoding="utf-8")
+        changed.append(path.name)
+
+    params_path = run_dir / "params.json"
+    if params_path.is_file():
+        params = json.loads(params_path.read_text(encoding="utf-8"))
+        converted = _wsl_value(params)
+        if converted != params:
+            save(params_path, json.dumps(converted, indent=2))
+    sheet = run_dir / "samplesheet.csv"
+    if sheet.is_file():
+        with sheet.open(encoding="utf-8-sig", newline="") as handle:
+            reader = csv.DictReader(handle)
+            fields = list(reader.fieldnames or [])
+            rows = list(reader)
+        new_rows = [{key: (_wsl_value(value) if key in {"r1", "r2", "bam"} else value) for key, value in row.items()}
+                    for row in rows]
+        if new_rows != rows:
+            if backup:
+                copy = sheet.with_name(sheet.name + ".windows-paths.bak")
+                if not copy.exists():
+                    shutil.copy2(sheet, copy)
+            write_csv(sheet, fields, new_rows)
+            changed.append(sheet.name)
+    manifest = run_dir / "databases.yml"
+    if manifest.is_file():
+        text = manifest.read_text(encoding="utf-8")
+        pattern = re.compile(r'^(\s*[\w-]+:\s*)("(?:[^"\\]|\\.)*")[ \t]*$', re.MULTILINE)
+
+        def replace(match: re.Match[str]) -> str:
+            try:
+                value = json.loads(match.group(2))
+            except ValueError:
+                return match.group(0)
+            return match.group(1) + json.dumps(_wsl_value(value)) if WINDOWS_PATH.match(str(value)) else match.group(0)
+
+        new_text = pattern.sub(replace, text)
+        if new_text != text:
+            save(manifest, new_text)
+    return changed
+
+
 def machine_limits() -> dict[str, Any]:
     """Largest memory/CPU request one task may make on this machine (WSL allocation minus 1 GB)."""
     try:
@@ -1790,6 +1860,8 @@ def launch_run(payload: dict[str, Any]) -> dict[str, Any]:
     params = create_params(effective_payload, run_dir)
     params_path = run_dir / "params.json"
     params_path.write_text(json.dumps(params, indent=2), encoding="utf-8")
+    if os.name == "nt":
+        convert_run_files_for_wsl(run_dir)  # Nextflow runs inside Ubuntu and cannot open C:\ paths
     command = build_command(run_dir, params_path)
     state = {
         "id": run_id, "name": payload.get("project_name", run_id),
@@ -1851,9 +1923,15 @@ def resume_run(run_id: str) -> dict[str, Any]:
     for name in ("execution_trace.tsv", "execution_report.html", "execution_timeline.html", "execution_dag.html"):
         (run_dir / name).unlink(missing_ok=True)
 
+    # Runs started from Studio on Windows before this fix saved C:\ paths that Nextflow in
+    # Ubuntu cannot open; convert them (originals kept as *.windows-paths.bak).
+    converted = convert_run_files_for_wsl(run_dir, backup=True) if os.name == "nt" else []
     command = build_command(run_dir, params_path)
     log_handle = (run_dir / "nextflow.log").open("a", encoding="utf-8", buffering=1)
     log_handle.write(f"\n\n--- AntraDrishti Studio resume {utc_now()} ---\n")
+    if converted:
+        log_handle.write(f"Converted Windows paths to WSL paths in {', '.join(converted)} "
+                         f"(originals kept as *.windows-paths.bak).\n")
     creationflags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
     try:
         process = subprocess.Popen(
