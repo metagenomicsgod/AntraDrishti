@@ -63,8 +63,27 @@ def number(value: object) -> float:
     return result if math.isfinite(result) else 0.0
 
 
+def find_files(results: Path, pattern: str) -> list[Path]:
+    """Files matching a name pattern anywhere below results, following symlinked folders.
+
+    Nextflow stages a process's output folder (for example PICRUSt2's picrust2/) as a
+    symlink, and Path.rglob does not descend into symlinked folders before Python 3.13.
+    """
+    import fnmatch
+    import os
+    found, seen = [], set()
+    for folder, dirs, files in os.walk(results, followlinks=True):
+        real = os.path.realpath(folder)
+        if real in seen:  # a link cycle
+            dirs[:] = []
+            continue
+        seen.add(real)
+        found += [Path(folder) / f for f in files if fnmatch.fnmatchcase(f, pattern)]
+    return sorted(found)
+
+
 def first(results: Path, name: str) -> Path | None:
-    matches = sorted(results.rglob(name))
+    matches = find_files(results, name)
     return matches[0] if matches else None
 
 
@@ -278,7 +297,7 @@ def summarise_target(results: Path, groups: Groups, min_reads: int) -> dict:
     wide_samples, wide_values, _ = read_wide(wide)
     panel_reads = {s: sum(v[i] for v in raw_values.values()) for i, s in enumerate(raw_samples)}
     missing_labels: list[str] = []
-    for summary in sorted(results.rglob("target_species_mapping_summary.json")):
+    for summary in find_files(results, "target_species_mapping_summary.json"):
         try:
             data = json.loads(summary.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
@@ -976,7 +995,7 @@ def grouped_function_views(results: Path, groups: Groups, output: Path) -> dict[
         render_function("PICRUSt2", "predicted", picrust, output / "picrust2_functional_profile.html", groups)
         pages["picrust2"] = "picrust2_functional_profile.html"
     target = {}
-    for path in sorted(results.rglob("*_potential.tsv")):
+    for path in find_files(results, "*_potential.tsv"):
         target.setdefault(path.name[: -len(".tsv")], path)
     if target:
         render_function("Target Species reference-functional potential", "predicted", target,
