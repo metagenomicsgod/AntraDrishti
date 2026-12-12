@@ -61,6 +61,7 @@ class GroupSummaryTest(unittest.TestCase):
             sixteen_page = (output / "group_16s.html").read_text(encoding="utf-8")
             genus_table = (output / "group_16s_genus.tsv").read_text(encoding="utf-8")
             target_page = (output / "group_target.html").read_text(encoding="utf-8")
+            grouped_function = (output / "picrust2_functional_profile.html").read_text(encoding="utf-8")
             import zipfile
             with zipfile.ZipFile(output / "group_summary.xlsx") as workbook:
                 self.assertIsNone(workbook.testzip())
@@ -74,6 +75,9 @@ class GroupSummaryTest(unittest.TestCase):
         self.assertRegex(sheet_xml, r'<c r="C2"><v>[0-9.]+</v></c>')
         # Figures and tables carry download hooks; heat-coloured tables carry a colour scale.
         self.assertIn('data-export-name="Mean genus composition per group"', sixteen_page)
+        # Per-sample composition lives in the Taxonomic composition explorer (grouped there), not twice.
+        self.assertNotIn("Genus composition per sample", sixteen_page)
+        self.assertIn("Taxonomic composition explorer", sixteen_page)
         self.assertIn('data-export-name="16S genus by group"', sixteen_page)
         self.assertIn('class="heat-scale"', sixteen_page)
         self.assertIn("Colour scale", function_page)
@@ -82,6 +86,13 @@ class GroupSummaryTest(unittest.TestCase):
         # The per-sample Target heatmap is an exportable figure with its scale drawn inside it.
         self.assertIn('<svg viewBox', target_page.split('data-export-name="Target Species per-sample heatmap by study group"')[0][-400:])
         self.assertIn("Colour scale: within-library abundance (%)", target_page)
+        # Per-sample charts mark each group with ONE labelled bar spanning its samples, not one tick per sample.
+        self.assertIn("Treated (n=2)", target_page)
+        self.assertEqual(target_page.count('class="group-band"'), 2)
+        # The PICRUSt2 page is redrawn here with samples grouped under group bands; the report embeds that copy.
+        self.assertEqual(summary["function_views"], {"picrust2": "picrust2_functional_profile.html"})
+        self.assertIn('class="group-band"', grouped_function)
+        self.assertLess(grouped_function.index('"S4_16S"'), grouped_function.index('"S1_16S"'))  # Treated first (sheet order)
         # One page per analysis, embedded in that analysis's report tab.
         self.assertEqual(summary["pages"], {"sixteen_s": "group_16s.html", "target_species": "group_target.html",
                                             "functions": "group_function.html"})

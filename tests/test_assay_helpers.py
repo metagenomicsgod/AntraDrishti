@@ -768,6 +768,64 @@ class AssayHelperTests(unittest.TestCase):
             abundance = (tmp / "abundance" / "taxonomy_rank_abundance.tsv").read_text()
             self.assertIn("read_count\trelative_abundance_percent", abundance)
             self.assertIn("Lactobacillus acidophilus", abundance)
+            self.assertIn('"grouping":null', document)  # no metadata: original order, no group bar
+
+    def test_taxonomy_profile_orders_and_colour_codes_samples_by_group(self):
+        from gmp_group_bands import load_groups, sample_grouping as group_layout
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            meta = tmp / "metadata.csv"
+            meta.write_text("sample_id,group\nP1,Healthy\nP2,Case\nP3,Healthy\nP4,Case\n")
+            samples = ["P1_16S", "P2_16S", "P3_16S", "P4_16S", "P5_16S"]  # P5 has no group
+            groups = load_groups(meta, "group", "Case,Healthy")
+            layout = group_layout(samples, groups)
+            self.assertEqual([samples[i] for i in layout["order"]], ["P2_16S", "P4_16S", "P1_16S", "P3_16S", "P5_16S"])
+            self.assertEqual(layout["groups"], ["Healthy", "Case", "Healthy", "Case", "No group"])
+            self.assertEqual(layout["group_order"], ["Case", "Healthy", "No group"])
+            self.assertEqual(layout["colors"]["Case"], groups.color("Case"))
+            self.assertIsNone(load_groups(meta, "no_such_column"))
+            self.assertIsNone(load_groups(tmp / "missing.csv", "group"))
+            table = tmp / "features.tsv"
+            table.write_text("feature_id\t" + "\t".join(samples) + "\nA\t1\t2\t3\t4\t5\n")
+            taxonomy = tmp / "taxonomy.tsv"
+            taxonomy.write_text("feature_id\tconsensus_taxonomy\nA\td__Bacteria; p__Bacillota; g__Blautia\n")
+            names, features = taxonomy_read_table(table)
+            taxonomy_profile_render(names, taxonomy_aggregate(names, features, load_taxonomy(taxonomy)), tmp / "t.html", groups)
+            page = (tmp / "t.html").read_text(encoding="utf-8")
+            self.assertIn('"group_order":["Case","Healthy","No group"]', page)
+            self.assertIn("coloured bar under each group spans its samples", page)
+            self.assertIn("function groupBands(", page)
+            self.assertIn("group-legend", page)
+
+    def test_group_bands_draw_one_labelled_bar_per_group(self):
+        from gmp_group_bands import runs, svg_bands
+        self.assertEqual(runs(["A", "A", "B", "B", "B", "No group"]), [("A", 0, 1), ("B", 2, 4), ("No group", 5, 5)])
+        self.assertEqual(runs([]), [])
+        svg = svg_bands([("Case", 10, 110), ("Healthy", 110, 130)], {"Case": "#0d5b48", "Healthy": "#c0622b"}, 50,
+                        counts={"Case": 4, "Healthy": 1})
+        self.assertEqual(svg.count("<rect"), 2)  # one bar per group, not one per sample
+        self.assertIn('width="100.0"', svg)
+        self.assertIn("Case (n=4)", svg)
+        self.assertIn('fill="#c0622b"', svg)
+        self.assertIn("<title>Healthy (n=1)</title>", svg)  # too narrow for the label: shortened, full name on hover
+
+    def test_function_view_orders_samples_by_group_under_group_bands(self):
+        from gmp_function_view import render as function_render
+        from gmp_group_bands import load_groups
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            meta = tmp / "metadata.csv"
+            meta.write_text("sample_id,group\nP1,Healthy\nP2,Case\nP3,Healthy\n")
+            table = tmp / "metacyc_pathway_abundance.tsv"
+            table.write_text("pathway\tP1_16S\tP2_16S\tP3_16S\nPWY-1\t5\t1\t3\nPWY-2\t2\t4\t6\n")
+            out = tmp / "f.html"
+            function_render("PICRUSt2", "predicted", {"metacyc_pathway_abundance": table}, out, load_groups(meta, "group", "Case,Healthy"))
+            page = out.read_text(encoding="utf-8")
+            self.assertLess(page.index('"P2_16S"'), page.index('"P1_16S"'))  # Case first
+            self.assertEqual(page.count('class="group-band"'), 4)  # Case + Healthy, on the heatmap and on the bars
+            self.assertIn("Healthy (n=2)", page)
+            function_render("PICRUSt2", "predicted", {"metacyc_pathway_abundance": table}, out)
+            self.assertNotIn('class="group-band"', out.read_text(encoding="utf-8"))
 
     def test_domain_composition_separates_bacteria_eukaryota_and_organelles(self):
         from gmp_taxonomy_profile import domain_composition

@@ -18,6 +18,7 @@ import math
 from pathlib import Path
 
 from gmp_export import EXPORT_CSS, EXPORT_SCRIPT
+from gmp_group_bands import load_groups, runs, sample_grouping, svg_bands
 from gmp_labels import label_note, short_sample_labels
 
 
@@ -149,7 +150,7 @@ def nsti_section(samples: list[str], labels: dict[str, str], nsti: dict[str, flo
     )
 
 
-def render(method: str, evidence: str, tables: dict[str, Path], output: Path) -> dict:
+def render(method: str, evidence: str, tables: dict[str, Path], output: Path, groups=None) -> dict:
     loaded = {label: read_table(path) for label, path in tables.items()}
     pathway_key = next((key for key in loaded if "pathway_abundance" in key), None)
     if not pathway_key:
@@ -166,6 +167,16 @@ def render(method: str, evidence: str, tables: dict[str, Path], output: Path) ->
     unpredicted = [all_samples[index] for index in range(len(all_samples)) if index not in kept]
     samples = [all_samples[index] for index in kept]
     pathways = {key: [values[index] for index in kept] for key, values in pathways.items()}
+    # With study groups, every per-sample chart lists samples group by group under one labelled band per group.
+    grouping = sample_grouping(samples, groups)
+    sample_groups: list[str] = []
+    if grouping:
+        order = grouping["order"]
+        sample_groups = [grouping["groups"][index] for index in order]
+        samples = [samples[index] for index in order]
+        pathways = {key: [values[index] for index in order] for key, values in pathways.items()}
+    group_runs = runs(sample_groups)
+    group_counts = {group: sample_groups.count(group) for group in set(sample_groups)}
     label_map = short_sample_labels(samples)
     labels = [label_map[sample] for sample in samples]
     note = label_note(samples, label_map)
@@ -186,12 +197,14 @@ def render(method: str, evidence: str, tables: dict[str, Path], output: Path) ->
         "means": [round(sum(rel[key]) / max(len(samples), 1), 5) for key in interactive],
     }, separators=(",", ":")).replace("</", "<\\/")
     options = '<option value="-1">Pooled cohort (mean of all samples)</option>' + "".join(
-        f'<option value="{index}">{html.escape(label)}</option>' for index, label in enumerate(labels)
+        f'<option value="{index}">{html.escape(label)}{" · " + html.escape(sample_groups[index]) if sample_groups else ""}</option>'
+        for index, label in enumerate(labels)
     )
 
     # Row-standardized heatmap with short sample labels and an explicit legend.
     heat_cell_w = max(46, min(110, 640 // max(len(samples), 1))); heat_cell_h = 23
-    label_room = 110
+    label_room = 134 if grouping else 110
+    label_y = label_room - (30 if grouping else 8)
     heat_w = 300 + heat_cell_w * len(samples) + 20; heat_h = label_room + heat_cell_h * len(top) + 50
     heat = []
     for row_index, key in enumerate(top):
@@ -208,7 +221,10 @@ def render(method: str, evidence: str, tables: dict[str, Path], output: Path) ->
             heat.append(f'<rect x="{x}" y="{y}" width="{heat_cell_w-2}" height="{heat_cell_h-2}" fill="{color}" fill-opacity="{opacity:.2f}"><title>{html.escape(key)} · {html.escape(samples[column])}: {value:.3f}% · row z {z:.2f}</title></rect>')
     for column, label in enumerate(labels):
         x = 300 + column * heat_cell_w + heat_cell_w / 2
-        heat.append(f'<text x="{x:.1f}" y="{label_room-8}" transform="rotate(-50 {x:.1f} {label_room-8})">{html.escape(mid_name(label, 22))}<title>{html.escape(samples[column])}</title></text>')
+        heat.append(f'<text x="{x:.1f}" y="{label_y}" transform="rotate(-50 {x:.1f} {label_y})">{html.escape(mid_name(label, 22))}<title>{html.escape(samples[column])}</title></text>')
+    if grouping:
+        heat.append(svg_bands([(g, 300 + a * heat_cell_w, 300 + (b + 1) * heat_cell_w - 2) for g, a, b in group_runs],
+                              grouping["colors"], label_room - 22, counts=group_counts))
     legend_y = label_room + heat_cell_h * len(top) + 14
     heat_w = max(heat_w, 640)
     heat.append(f'<text class="value" x="292" y="{legend_y+10}" text-anchor="end">Colour scale (row z-score) · Below pathway mean</text>')
@@ -226,7 +242,8 @@ def render(method: str, evidence: str, tables: dict[str, Path], output: Path) ->
     columns += [(labels[i], samples[i], [rel[key][i] for key in composition_keys]) for i in range(len(samples))]
     comp = []
     bar_width = min(70, 760 / max(len(columns), 1) * .7); pitch = 760 / max(len(columns), 1)
-    comp_w, comp_h = 960, 360
+    comp_w, comp_h = 960, 378 if grouping else 360
+    label_top = 284 if grouping else 266
     for column_index, (label, full, values) in enumerate(columns):
         x = 120 + column_index * pitch + (pitch - bar_width) / 2; y_cursor = 250
         selected_total = sum(values)
@@ -242,8 +259,16 @@ def render(method: str, evidence: str, tables: dict[str, Path], output: Path) ->
             comp.append(f'<line x1="{divider:.1f}" x2="{divider:.1f}" y1="34" y2="262" stroke="#62727D" stroke-dasharray="4 3"/>')
         cx = x + bar_width / 2
         weight = ' font-weight="700"' if column_index == 0 else ""
-        comp.append(f'<text x="{cx:.1f}" y="266" text-anchor="end" transform="rotate(-40 {cx:.1f} 266)"{weight}>{html.escape(mid_name(label, 22))}<title>{html.escape(full)}</title></text>')
+        comp.append(f'<text x="{cx:.1f}" y="{label_top}" text-anchor="end" transform="rotate(-40 {cx:.1f} {label_top})"{weight}>{html.escape(mid_name(label, 22))}<title>{html.escape(full)}</title></text>')
         comp.append(f'<text class="coverage" x="{cx:.1f}" y="32" text-anchor="middle">{selected_total:.0f}%</text>')
+    if grouping:
+        left_of = lambda k: 120 + (k + 1) * pitch + (pitch - bar_width) / 2  # noqa: E731 - sample k is column k + 1
+        for run_index, (group, a, b) in enumerate(group_runs):
+            if run_index:
+                divider = 120 + (a + 1) * pitch
+                comp.append(f'<line x1="{divider:.1f}" x2="{divider:.1f}" y1="34" y2="252" stroke="#1D2A33" stroke-dasharray="3 3"/>')
+        comp.append(svg_bands([(g, left_of(a), left_of(b) + bar_width) for g, a, b in group_runs],
+                              grouping["colors"], 254, counts=group_counts))
     legend = "".join(f'<span><i style="background:{COLORS[index % len(COLORS)]}"></i>{html.escape(short_name(key, 25))}</span>' for index, key in enumerate(composition_keys))
 
     table_counts = {label: len(data) for label, (_, data) in loaded.items()}
@@ -263,6 +288,9 @@ def render(method: str, evidence: str, tables: dict[str, Path], output: Path) ->
             f'<ul>{names}</ul></section>'
         )
     label_caption = f" {html.escape(note)}" if note else ""
+    if grouping:
+        label_caption += (f" Samples are ordered by study group ({html.escape(grouping['column'])} column); "
+                          "the coloured bar under each group spans its samples.")
 
     document = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{html.escape(method)} functional profile</title><style>
 :root{{--ink:#1D2A33;--muted:#62727D;--line:#D8E1E6;--wash:#F5F8FA;--blue:#2B6CB0}}*{{box-sizing:border-box}}body{{margin:0;color:var(--ink);background:white;font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}}header{{padding:1.2rem 1.3rem;border-bottom:1px solid var(--line)}}h1{{margin:0;font-size:1.2rem;font-weight:600}}header p{{margin:.35rem 0 0;color:var(--muted)}}.metrics{{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));border-bottom:1px solid var(--line)}}.metrics div{{padding:1rem 1.25rem;border-right:1px solid var(--line)}}.metrics span{{display:block;color:var(--muted);font-size:.78rem;text-transform:uppercase;letter-spacing:.04em}}.metrics strong{{font-size:1.55rem;font-weight:600}}section{{padding:1.1rem 1.2rem;border-bottom:1px solid var(--line)}}h2{{font-size:1rem;font-weight:600;margin:0 0 .25rem}}.caption{{color:var(--muted);font-size:.82rem;margin:0 0 .7rem;max-width:960px}}.evidence-note{{background:#FFF8E8;border-left:5px solid #C27B19}}.evidence-note p{{margin:.45rem 0 0;max-width:900px}}.missing-note{{background:#FDF1EE;border-left:5px solid #B33A3A}}.missing-note p{{margin:.45rem 0 .3rem;max-width:900px}}.missing-note ul{{margin:0;padding-left:1.2rem;columns:2;font-size:.82rem;color:var(--muted)}}.plot{{overflow:auto}}svg{{display:block;max-width:none;margin:auto}}svg text{{font-size:10.5px;fill:var(--ink)}}svg text.coverage,svg text.value{{fill:var(--muted);font-size:10px}}svg text.median{{fill:#A94E34;font-size:10px}}svg rect.nsti{{fill:#6B46C1}}.picker{{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap;margin:.2rem 0 .7rem}}.picker label{{font-size:.8rem;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;font-weight:600}}select{{font:inherit;padding:.35rem .5rem;border:1px solid var(--line);border-radius:6px;background:white;min-width:260px}}.key{{display:flex;gap:1rem;color:var(--muted);font-size:.78rem;margin:.4rem 0 0}}.key i{{display:inline-block;width:12px;height:10px;margin-right:.3rem;vertical-align:-1px;border-radius:2px}}.legend{{display:flex;gap:.65rem 1rem;flex-wrap:wrap;max-width:900px;margin:.6rem auto;color:var(--muted);font-size:.75rem}}.legend span{{display:flex;gap:.3rem;align-items:center}}.legend i{{display:inline-block;width:9px;height:9px;border-radius:2px}}footer{{padding:1rem 1.3rem;color:var(--muted);font-size:.8rem}}@media(max-width:600px){{header,section{{padding:.9rem}}select{{min-width:0;width:100%}}}}
@@ -293,9 +321,13 @@ def main() -> int:
     parser.add_argument("--evidence", choices=("predicted", "direct"), required=True)
     parser.add_argument("--table", action="append", required=True, help="LABEL=PATH")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--metadata", type=Path, help="metadata sheet; samples are then ordered and banded by group")
+    parser.add_argument("--group-column", default="group")
+    parser.add_argument("--group-order", default="", help="comma-separated group order")
     args = parser.parse_args()
     tables = {label: Path(path) for label, path in (item.split("=", 1) for item in args.table)}
-    print(json.dumps(render(args.method, args.evidence, tables, args.output), indent=2))
+    groups = load_groups(args.metadata, args.group_column, args.group_order)
+    print(json.dumps(render(args.method, args.evidence, tables, args.output, groups), indent=2))
     return 0
 
 

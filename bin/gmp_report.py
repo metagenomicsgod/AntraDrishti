@@ -635,7 +635,8 @@ def _ion_target_evidence(report: dict, target_mapping_items: list, target_refere
                 spans.append([group, 1])
         colors = ion.get("group_colors") or {}
         heatmap_group_row = "<tr><th>Study group</th>" + "".join(
-            f'<th colspan="{count}" style="border-bottom:4px solid {html.escape(str(colors.get(group, "#888888")), quote=True)}">{_esc(group)}</th>'
+            f'<th colspan="{count}" class="group-band-cell"><span style="background:{html.escape(str(colors.get(group, "#888888")), quote=True)}">'
+            f'{_esc(group)} (n={count})</span></th>'
             for group, count in spans
         ) + "</tr>"
     heatmap_rows = []
@@ -907,7 +908,7 @@ def _apply_group_order(report: dict, groups: dict) -> None:
 
 
 GROUP_BLOCK_NOTES = {
-    "sixteen_s": "Group means of genus and phylum abundance, per-sample composition ordered by group, rarefied alpha diversity and the genera that differ most between groups.",
+    "sixteen_s": "Group means of genus and phylum abundance, rarefied alpha diversity and the genera that differ most between groups. Per-sample composition, ordered by group, is in the Taxonomic composition explorer.",
     "target_species": "Per-group detection (libraries with reads / assessable libraries) and mean within-library abundance, with a heatmap ordered by group.",
     "functions": "Per-group means of predicted (PICRUSt2) and reference-inferred functions. These are not measured gene, pathway or metabolite abundance.",
 }
@@ -1160,13 +1161,19 @@ def render_html(report: dict) -> str:
           <div class="table-wrap"><table><thead><tr><th>Leading target</th><th>Mapped reads</th><th>Libraries with reads</th><th>Functional interpretation</th></tr></thead><tbody>{context_rows}</tbody></table></div>
         </article>''')
     functional_visuals = []
+    # With study groups, the group-summary step redraws these pages with samples grouped under group bands.
+    grouped_views = study_groups.get("function_views") or {}
+    picrust_src = (f"statistics/group_summary/{grouped_views['picrust2']}" if grouped_views.get("picrust2")
+                   else "16s/function/picrust2/functional_profile.html")
+    target_src = (f"statistics/group_summary/{grouped_views['target']}" if grouped_views.get("target")
+                  else "ion/target_function/target_function/target_functional_profile.html")
     if mode == "generic_16s" and functional_tables:
-        functional_visuals.append('<h3>16S predicted functions</h3><iframe class="function-view" title="PICRUSt2 functional profile charts" src="16s/function/picrust2/functional_profile.html" loading="lazy"></iframe>')
+        functional_visuals.append(f'<h3>16S predicted functions</h3><iframe class="function-view" title="PICRUSt2 functional profile charts" src="{html.escape(picrust_src, quote=True)}" loading="lazy"></iframe>')
     elif mode == COMBINED_PANEL_MODE:
         if has_picrust_function:
-            functional_visuals.append('<h3>16S community predicted functions</h3><iframe class="function-view" title="16S community PICRUSt2 functional profile charts" src="16s/function/picrust2/functional_profile.html" loading="lazy"></iframe>')
+            functional_visuals.append(f'<h3>16S community predicted functions</h3><iframe class="function-view" title="16S community PICRUSt2 functional profile charts" src="{html.escape(picrust_src, quote=True)}" loading="lazy"></iframe>')
         if has_target_function:
-            functional_visuals.append('<h3>Target Species reference-functional potential</h3><iframe class="function-view" title="Target Species reference functional potential charts" src="ion/target_function/target_function/target_functional_profile.html" loading="lazy"></iframe>')
+            functional_visuals.append(f'<h3>Target Species reference-functional potential</h3><iframe class="function-view" title="Target Species reference functional potential charts" src="{html.escape(target_src, quote=True)}" loading="lazy"></iframe>')
     functional_visual = "".join(functional_visuals)
 
     if mode in {"generic_16s", COMBINED_PANEL_MODE}:
@@ -1334,7 +1341,7 @@ section{{margin:2.25rem 0}}h2{{color:var(--brand2);font:600 1.58rem/1.2 Georgia,
 .alert{{padding:1.05rem 1.15rem;border-left:5px solid}}.alert ul{{margin:.5rem 0 0;padding-left:1.3rem}}.alert.warning{{border-left-color:#e39a23;background:#fffaf0}}.alert.success{{border-left-color:var(--ok);background:#f1fbf6}}
 table{{border-collapse:separate;border-spacing:0;width:100%;background:white}}th,td{{padding:.78rem .9rem;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;overflow-wrap:anywhere}}th{{color:var(--muted);font-weight:700}}thead th{{position:sticky;top:0;z-index:1;background:#e9eef4;color:var(--brand2)}}tbody tr:nth-child(even) td{{background:#fbfcfd}}tbody tr:hover td{{background:#f3f8f7}}
 .table-wrap{{border:1px solid var(--line);border-radius:15px;overflow:auto;background:white;box-shadow:0 6px 20px #151b4207}}.output-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.8rem}}.output-card{{position:relative;padding:1.05rem 1.1rem;text-decoration:none;color:var(--brand2);transition:.16s;overflow:hidden}}.output-card:after{{content:"";position:absolute;inset:auto 0 0;height:3px;background:linear-gradient(90deg,var(--brand),var(--saffron))}}.output-card:hover{{border-color:#9bcfc9;transform:translateY(-2px);box-shadow:0 12px 28px #151b4215}}.output-card span{{display:block;color:var(--muted);font-size:.85rem;margin-top:.25rem}}
-iframe{{display:block;width:100%;border:1px solid var(--line);border-radius:12px;background:white;box-shadow:0 8px 26px #151b420b}}iframe.tree-view{{height:1180px}}iframe.taxonomy-view{{height:1120px}}iframe.function-view{{height:1550px}}.target-heatmap thead th[colspan]{{writing-mode:horizontal-tb;transform:none;height:auto;text-align:center;position:static}}
+iframe{{display:block;width:100%;border:1px solid var(--line);border-radius:12px;background:white;box-shadow:0 8px 26px #151b420b}}iframe.tree-view{{height:1180px}}iframe.taxonomy-view{{height:1120px}}iframe.function-view{{height:1550px}}.target-heatmap thead th[colspan]{{writing-mode:horizontal-tb;transform:none;height:auto;text-align:center;position:static}}.group-band-cell{{padding:2px 1px!important}}.group-band-cell span{{display:block;border-radius:3px;color:#fff;font-weight:700;font-size:11px;padding:2px 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
 iframe.group-view{{width:100%;height:1400px;border:1px solid #dfe6e3;border-radius:8px;background:white}}
 .group-block{{margin-top:2rem;padding-top:1.4rem;border-top:2px solid #dfe6e3}}.group-chips{{display:flex;flex-wrap:wrap;gap:.5rem;margin:.2rem 0 .8rem}}
 .heat-scale{{display:flex;flex-wrap:wrap;align-items:center;gap:.25rem .6rem;margin:.5rem 0 .2rem;font-size:.78rem;color:var(--muted)}}.heat-scale em{{font-style:normal}}.heat-scale span{{display:inline-flex;align-items:center;gap:.25rem}}.heat-scale i{{display:inline-block;width:1.8rem;height:.8rem;border:1px solid var(--line)}}
