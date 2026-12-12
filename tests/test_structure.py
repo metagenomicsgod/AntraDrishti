@@ -124,6 +124,15 @@ class PipelineStructureTests(unittest.TestCase):
         self.assertEqual(icon[:4], b"\x00\x00\x01\x00")  # ICO header
         self.assertEqual(icon, (ROOT / "studio/static/favicon.ico").read_bytes())
 
+    def test_windows_studio_converts_run_files_before_launch_and_resume(self):
+        server = (ROOT / "studio/server.py").read_text(encoding="utf-8")
+        launch = server[server.index("def launch_run("):server.index("def resume_run(")]
+        resume = server[server.index("def resume_run("):]
+        self.assertIn("convert_run_files_for_wsl(run_dir)", launch)
+        self.assertLess(launch.index("convert_run_files_for_wsl"), launch.index("build_command("))
+        self.assertIn("convert_run_files_for_wsl(run_dir, backup=True)", resume)
+        self.assertLess(resume.index("convert_run_files_for_wsl"), resume.index("build_command("))
+
     def test_primer_site_suggestion_needs_a_click_to_apply(self):
         page = (ROOT / "studio/static/index.html").read_text(encoding="utf-8")
         app = (ROOT / "studio/static/app.js").read_text(encoding="utf-8")
