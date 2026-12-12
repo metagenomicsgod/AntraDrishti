@@ -12,8 +12,8 @@ include { COHORT_STATISTICS as GENERIC_16S_COHORT_STATISTICS } from './modules/s
 include { COHORT_STATISTICS as ION_16S_COHORT_STATISTICS } from './modules/statistics/cohort_statistics'
 include { FINAL_PROVENANCE_REPORT } from './modules/reporting/final_report'
 include { EXPAND_LIBRARY_METADATA } from './modules/shared/metadata'
-include { QIIME2_PHYLOGENY as GENERIC_16S_PHYLOGENY; QIIME2_PHYLOGENY_VIEW as GENERIC_16S_PHYLOGENY_VIEW; QIIME2_CORE_PHYLOGENETIC_DIVERSITY as GENERIC_16S_CORE_DIVERSITY } from './modules/generic_16s/phylogeny'
-include { QIIME2_PHYLOGENY as ION_16S_PHYLOGENY; QIIME2_PHYLOGENY_VIEW as ION_16S_PHYLOGENY_VIEW; QIIME2_CORE_PHYLOGENETIC_DIVERSITY as ION_16S_CORE_DIVERSITY } from './modules/generic_16s/phylogeny'
+include { QIIME2_PHYLOGENY as GENERIC_16S_PHYLOGENY; QIIME2_PHYLOGENY_VIEW as GENERIC_16S_PHYLOGENY_VIEW; QIIME2_CORE_PHYLOGENETIC_DIVERSITY as GENERIC_16S_CORE_DIVERSITY; PHYLOGENETIC_DIVERSITY_VIEW as GENERIC_16S_PHYLO_DIVERSITY_VIEW } from './modules/generic_16s/phylogeny'
+include { QIIME2_PHYLOGENY as ION_16S_PHYLOGENY; QIIME2_PHYLOGENY_VIEW as ION_16S_PHYLOGENY_VIEW; QIIME2_CORE_PHYLOGENETIC_DIVERSITY as ION_16S_CORE_DIVERSITY; PHYLOGENETIC_DIVERSITY_VIEW as ION_16S_PHYLO_DIVERSITY_VIEW } from './modules/generic_16s/phylogeny'
 include { PICRUST2_FUNCTION as GENERIC_16S_PICRUST2 } from './modules/generic_16s/picrust2'
 include { PICRUST2_FUNCTION as ION_16S_PICRUST2 } from './modules/generic_16s/picrust2'
 include { ION_TARGET_WIDE_TABLE } from './modules/ion/target_wide'
@@ -224,6 +224,14 @@ workflow {
                     GENERIC_16S_PHYLOGENY.out.rooted,
                     EXPAND_LIBRARY_METADATA.out.qiime
                 )
+                GENERIC_16S_PHYLO_DIVERSITY_VIEW(
+                    'generic_16s',
+                    GENERIC_16S_CORE_DIVERSITY.out.exported,
+                    GENERIC_16S_PHYLOGENY.out.qc,
+                    diversity_metadata
+                )
+                diversity_report_inputs = diversity_report_inputs
+                    .mix(GENERIC_16S_PHYLO_DIVERSITY_VIEW.out.summary)
             }
             if (metadata_present) {
                 generic_tables = GENERIC_16S_SHORT.out.asv_table
@@ -306,6 +314,14 @@ workflow {
                     ION_16S_PHYLOGENY.out.rooted,
                     EXPAND_LIBRARY_METADATA.out.qiime
                 )
+                ION_16S_PHYLO_DIVERSITY_VIEW(
+                    'ion_16s',
+                    ION_16S_CORE_DIVERSITY.out.exported,
+                    ION_16S_PHYLOGENY.out.qc,
+                    diversity_metadata
+                )
+                diversity_report_inputs = diversity_report_inputs
+                    .mix(ION_16S_PHYLO_DIVERSITY_VIEW.out.summary)
             }
             target_reports = ion_target_reports.collect()
             target_wide_metadata = metadata_present ? analysis_metadata : validation.samplesheet

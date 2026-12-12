@@ -591,7 +591,7 @@ function formPayload() {
     run_picrust2: bool('run_picrust2'),
     memory_medium: value('memory_medium'), memory_high: value('memory_high'),
     picrust2_max_features: Number(value('picrust2_max_features') || 2000),
-    statistics_permutations: Number(value('statistics_permutations') || 999), statistics_group_column: value('statistics_group_column') || 'group',
+    statistics_permutations: Number(value('statistics_permutations') || 999), qiime_sampling_depth: Number(value('qiime_sampling_depth') || 0),statistics_group_column: value('statistics_group_column') || 'group',
     diversity_alpha_view: value('diversity_alpha_view') || 'box', diversity_beta_view: value('diversity_beta_view') || 'pcoa'
   };
 }

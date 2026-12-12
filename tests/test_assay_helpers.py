@@ -773,6 +773,102 @@ class AssayHelperTests(unittest.TestCase):
             self.assertEqual(data["beta"]["Bray-Curtis"]["samples"], ["S1", "S2", "S3", "S4"])
             self.assertEqual(len(data["beta"]["Bray-Curtis"]["cluster_order"]), 4)
 
+    def _phylo_inputs(self, tmp: Path, ids: list[str], faith: list[float], points: list[float]):
+        (tmp / "faith.tsv").write_text("\tfaith_pd\n" + "".join(f"{s}\t{v}\n" for s, v in zip(ids, faith)))
+        for name in ("weighted.tsv", "unweighted.tsv"):
+            rows = ["\t" + "\t".join(ids)]
+            for s, a in zip(ids, points):
+                rows.append(s + "\t" + "\t".join(f"{abs(a - b):.4f}" for b in points))
+            (tmp / name).write_text("\n".join(rows) + "\n")
+
+    def test_phylogenetic_diversity_view_tests_groups_on_rarefied_libraries(self):
+        from gmp_phylo_diversity import calculate as phylo_calculate, stats_html
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            ids = ["A1_16S", "A2_16S", "A3_16S", "B1_16S", "B2_16S", "B3_16S", "C1_16S", "N1_16S"]
+            self._phylo_inputs(tmp, ids, [10, 11, 12, 30, 31, 32, 20, 5], [0, .1, .2, .8, .9, 1.0, .5, .3])
+            meta = tmp / "metadata.csv"
+            meta.write_text("sample_id,group,control_type\nA1_16S,Healthy,sample\nA2_16S,Healthy,sample\n"
+                            "A3_16S,Healthy,sample\nB1_16S,Case,sample\nB2_16S,Case,sample\nB3_16S,Case,sample\n"
+                            "C1_16S,,sample\nN1_16S,,negative\nD1_16S,Case,sample\n")
+            qc = {"method": "sepp", "valid_for_publication": True, "reference": {"file": "sepp-refs-silva-128.qza"}}
+            data = phylo_calculate(tmp / "faith.tsv", tmp / "weighted.tsv", tmp / "unweighted.tsv", meta, "group",
+                                   ["Case", "Healthy"], 6000, qc, 99, 17, 3)
+            self.assertEqual(data["group_order"], ["Case", "Healthy"])
+            self.assertEqual(data["group_sizes"], {"Case": 3, "Healthy": 3})
+            self.assertEqual(data["controls_left_out"], ["N1_16S"])  # negative control is not a study library
+            self.assertEqual([r["sample_id"] for r in data["alpha"]][:3], ["B1_16S", "B2_16S", "B3_16S"])
+            self.assertEqual(data["alpha"][-1]["group"], "No group")  # shown, but not tested
+            self.assertEqual(set(data["beta"]), {"Weighted UniFrac", "Unweighted UniFrac"})
+            s = data["statistics"]
+            self.assertLess(s["faith_pd"]["p_value"], 0.2)
+            self.assertIn("dispersion_test", s["unifrac"]["weighted"])
+            self.assertEqual(s["pairwise"], [])  # two groups: the omnibus test is the comparison
+            self.assertIn("6,000 reads", stats_html(data))
+            # Too few libraries per group after rarefaction: descriptive only, with the reason.
+            small = phylo_calculate(tmp / "faith.tsv", tmp / "weighted.tsv", tmp / "unweighted.tsv", meta, "group",
+                                    None, 6000, qc, 99, 17, 4)
+            self.assertIsNone(small["statistics"])
+            self.assertIn("groups below 4 libraries", small["not_tested_because"][0])
+            self.assertIn("Descriptive only", stats_html(small))
+
+    def test_phylogenetic_diversity_view_reuses_the_dashboard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            ids = ["A1", "A2", "B1", "B2"]
+            self._phylo_inputs(tmp, ids, [1, 2, 3, 4], [0, .1, .8, .9])
+            meta = tmp / "metadata.csv"
+            meta.write_text("sample_id,group\nA1,X\nA2,X\nB1,Y\nB2,Y\n")
+            qc = tmp / "qc.json"
+            qc.write_text(json.dumps({"method": "sepp", "valid_for_publication": True, "reference": {}}))
+            out, summary = tmp / "view" / "pd.html", tmp / "view" / "ion_16s.phylogenetic_diversity_summary.json"
+            argv = sys.argv
+            sys.argv = ["gmp_phylo_diversity.py", "--faith-pd", str(tmp / "faith.tsv"),
+                        "--weighted-unifrac", str(tmp / "weighted.tsv"), "--unweighted-unifrac", str(tmp / "unweighted.tsv"),
+                        "--tree-qc", str(qc), "--metadata", str(meta), "--sampling-depth", "5000",
+                        "--permutations", "99", "--output", str(out), "--summary", str(summary)]
+            try:
+                from gmp_phylo_diversity import main as phylo_main
+                phylo_main()
+            finally:
+                sys.argv = argv
+            page = out.read_text(encoding="utf-8")
+            self.assertIn('data-alpha-metric="faith_pd" class="active"', page)
+            self.assertIn('data-beta-metric="Weighted UniFrac" class="active"', page)
+            self.assertIn("Unweighted UniFrac", page)
+            self.assertNotIn("Bray-Curtis</button>", page)
+            self.assertIn("rarefied to 5,000 reads", page)
+            self.assertIn("<th>Rarefied reads</th><th>Faith PD</th>", page)
+            saved = json.loads(summary.read_text())
+            self.assertEqual(saved["faith_pd_by_group"], {"X": [1.0, 2.0], "Y": [3.0, 4.0]})
+            self.assertIn("groups below 3 libraries", saved["not_tested_because"][0])
+
+    def test_report_shows_faith_pd_and_unifrac_or_how_to_enable_them(self):
+        base = [
+            {"file": "validation_summary.json", "data": {"status": "PASS", "samples": 6, "libraries": 6}},
+            {"file": "run_provenance.json", "data": {"parameters": {"analysis_mode": "generic_16s"}}},
+            {"file": "generic_16s.diversity_summary.json", "data": {
+                "samples": 6, "features": 10, "metadata_complete": True, "group_sizes": {"A": 3, "B": 3}}},
+        ]
+        without = render_html({"generated_at_utc": "2026-12-12T12:00:00+00:00", "file_count": 5, "summaries": base})
+        self.assertIn("Faith PD and UniFrac not calculated", without)
+        self.assertIn("qiime_sampling_depth", without)
+        phylo = {"file": "generic_16s.phylogenetic_diversity_summary.json", "data": {
+            "sampling_depth": 6000, "libraries_rarefied": 6, "group_sizes": {"A": 3, "B": 3},
+            "tree": {"method": "sepp", "reference": "sepp-refs-silva-128.qza", "valid_for_publication": True},
+            "statistics": {"faith_pd": {"f": 7.2, "p_value": 0.008},
+                           "unifrac": {"weighted": {"permanova": {"pseudo_f": 2.4, "p_value": 0.021}},
+                                       "unweighted": {"permanova": {"pseudo_f": 1.8, "p_value": 0.003}}}}}}
+        document = render_html({"generated_at_utc": "2026-12-12T12:00:00+00:00", "file_count": 9,
+                                "summaries": base + [phylo]})
+        self.assertNotIn("Faith PD and UniFrac not calculated", document)
+        self.assertIn('src="statistics/generic_16s/phylogenetic_diversity/phylogenetic_diversity.html"', document)
+        self.assertIn("Unweighted UniFrac p", document)
+        self.assertIn("SEPP · sepp-refs-silva-128.qza", document)
+        self.assertIn("16s/core_diversity/core_diversity/exported/faith_pd_vector.tsv", document)
+        # The ordinary diversity dashboard is still the one embedded above it.
+        self.assertIn('src="statistics/generic_16s/diversity_view/diversity_profile.html"', document)
+
     def test_taxonomy_profile_supports_every_rank_and_composition_view(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
