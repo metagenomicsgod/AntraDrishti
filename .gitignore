@@ -86,3 +86,7 @@ venv/
 Thumbs.db
 .idea/
 .vscode/
+# Benchmark downloads and results (scripts, manifest and synonym rules are tracked)
+benchmarks/data/
+benchmarks/results/
+benchmarks/work/

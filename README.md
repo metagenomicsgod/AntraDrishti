@@ -206,8 +206,12 @@ python3 bin/setup_references.py --classifier gtdb_r220 --classifier greengenes2_
 
 `--taxonomy_primary` chooses which database's lineage drives the taxonomy
 tables, diversity labels and report (`silva`, `gtdb_ssu`, `greengenes2`,
-`ncbi_refseq_16s`), or `consensus` (default) for the deepest lineage shared by
-at least two databases. `consensus_taxonomy.tsv` always lists every database's
+`ncbi_refseq_16s`), or `consensus` (default) for the deepest lineage that no
+database contradicts. A rank is kept when two or more databases agree on it, or
+when one database names it (down to genus) and the others stopped higher up
+because their confidence was too low; species always needs two databases.
+These ranks are marked `uncontested` in the `status` column.
+`consensus_taxonomy.tsv` always lists every database's
 assignment side by side, and disagreements are written to
 `taxonomy_conflicts.tsv`. Databases use different names for the same
 organisms (GTDB `Bacillota_A`, SILVA `Bacillota`, Greengenes2 splits
