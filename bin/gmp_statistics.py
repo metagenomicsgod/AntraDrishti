@@ -11,6 +11,8 @@ import random
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from gmp_diversity_metrics import ALPHA_DEFINITIONS, alpha_group_tests, alpha_metrics, anosim, is_counts
+
 
 def load_wide_table(path: Path) -> tuple[list[str], dict[str, list[float]]]:
     with path.open(newline="", encoding="utf-8-sig") as handle:
@@ -130,15 +132,18 @@ def run(table: Path, metadata_path: Path, output: Path, group_column: str,
 
     matrix = [[features[f][pos] for f in features] for pos in positions]
     output.mkdir(parents=True, exist_ok=True)
+    counts = all(is_counts(values) for values in matrix if sum(values) > 0)
+    alpha_keys = [d[0] for d in ALPHA_DEFINITIONS if counts or not d[4]]
     alpha_rows = []
     for sample, values, label in zip(samples, matrix, labels):
-        rel = relative(values)
-        alpha_rows.append({"sample_id": sample, group_column: label,
-                           "observed_features": sum(x > 0 for x in values),
-                           "shannon": -sum(x * math.log(x) for x in rel if x > 0),
-                           "simpson": 1 - sum(x * x for x in rel)})
+        metrics = alpha_metrics(values)
+        row = {"sample_id": sample, group_column: label}
+        for key in alpha_keys:
+            row["observed_features" if key == "observed" else key] = metrics[key]
+        alpha_rows.append(row)
+    alpha_columns = ["observed_features" if key == "observed" else key for key in alpha_keys]
     with (output / "alpha_diversity.tsv").open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=["sample_id", group_column, "observed_features", "shannon", "simpson"], delimiter="\t")
+        writer = csv.DictWriter(handle, fieldnames=["sample_id", group_column, *alpha_columns], delimiter="\t")
         writer.writeheader(); writer.writerows(alpha_rows)
 
     n = len(samples)
@@ -185,10 +190,25 @@ def run(table: Path, metadata_path: Path, output: Path, group_column: str,
         fields = ["feature_id", "log1p_mean_range", "prevalence", "p_value", "q_value"]
         writer = csv.DictWriter(handle, fieldnames=fields, delimiter="\t"); writer.writeheader(); writer.writerows(feature_rows)
 
+    # Separate random stream, so adding ANOSIM leaves the earlier permutation p-values unchanged.
+    anosim_result = anosim(distances, labels, permutations, random.Random(seed)) if len(group_sizes) >= 2 else None
+    group_tests_allowed = len(group_sizes) >= 2 and min(group_sizes.values(), default=0) >= min_group_size
+    alpha_tests = alpha_group_tests(alpha_rows, group_column, alpha_columns, list(group_sizes)) if group_tests_allowed else []
+    with (output / "alpha_group_tests.tsv").open("w", newline="", encoding="utf-8") as handle:
+        fields = ["metric", "comparison", "test", "statistic", "n", "p_value", "q_value"]
+        writer = csv.DictWriter(handle, fieldnames=fields, delimiter="\t"); writer.writeheader(); writer.writerows(alpha_tests)
+
     summary = {"samples": n, "features": len(features), "group_column": group_column,
                "group_sizes": dict(group_sizes), "permutations": permutations,
                "permanova": {"pseudo_f": permanova_f, "p_value": permanova_p},
                "dispersion_test": {"f": dispersion_f, "p_value": dispersion_p},
+               "anosim": anosim_result,
+               "repeated_subjects": sum(1 for size in Counter(
+                   row.get("subject_id", "").strip() for row in metadata if row.get("subject_id", "").strip()
+               ).values() if size > 1),
+               "alpha_metrics": alpha_columns,
+               "alpha_group_tests": [row for row in alpha_tests if row["comparison"] == "all groups"],
+               "alpha_group_tests_allowed": group_tests_allowed,
                "inferential_feature_tests_allowed": inferential_allowed, "warnings": warnings}
     (output / "statistics_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     return summary

@@ -30,6 +30,9 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from gmp_diversity_metrics import (ALPHA_DEFINITIONS, aitchison_matrix, alpha_metrics,  # noqa: E402
+                                   jensen_shannon)
+from gmp_diversity_view import CLR_PSEUDOCOUNT  # noqa: E402
 from gmp_statistics import bh_adjust, bray, load_wide_table, relative  # noqa: E402
 
 LIBRARY_SUFFIXES = ("_16S", "-16S")
@@ -416,10 +419,12 @@ def alpha_values(samples: list[str], features: dict[str, list[float]], positions
                 dropped.append(sample)
                 continue
             counts = rarefied
-        rel = relative(counts)
-        metrics["shannon"][sample] = -sum(x * math.log(x) for x in rel if x > 0)
-        metrics["observed_features"][sample] = float(sum(1 for x in counts if x > 0))
-        metrics["simpson"][sample] = 1 - sum(x * x for x in rel)
+        values = alpha_metrics(counts)
+        # Shannon, observed and Simpson first (the order of the plots and tables), then the rest.
+        for key in ("shannon", "observed", "simpson", *(d[0] for d in ALPHA_DEFINITIONS)):
+            name = "observed_features" if key == "observed" else key
+            if values.get(key) is not None and sample not in metrics[name]:
+                metrics[name][sample] = float(values[key])
     for sample in samples:
         key = sample if sample in faith else clean_library(sample)
         if key in faith:
@@ -467,7 +472,13 @@ def distance_sets(samples: list[str], features: dict[str, list[float]], position
     for i in range(n):
         for j in range(i):
             bc[i][j] = bc[j][i] = bray(rel[samples[i]], rel[samples[j]])
-    sets = {"bray_curtis": (samples, bc)}
+    counts = [[values[positions[s]] for values in features.values()] for s in samples]
+    js = [[0.0] * n for _ in range(n)]
+    for i in range(n):
+        for j in range(i):
+            js[i][j] = js[j][i] = jensen_shannon(counts[i], counts[j])
+    sets = {"bray_curtis": (samples, bc), "jensen_shannon": (samples, js),
+            "aitchison": (samples, aitchison_matrix(counts, CLR_PSEUDOCOUNT))}
     if distance_dir and distance_dir.is_dir():
         for name in ("weighted_unifrac", "unweighted_unifrac"):
             path = distance_dir / f"{name}_distance_matrix.tsv"

@@ -138,9 +138,9 @@
     },
     "diversity_beta_view": {
       "type": "string",
-      "enum": ["pcoa", "distance", "heatmap"],
+      "enum": ["pcoa", "nmds", "distance", "heatmap"],
       "default": "pcoa",
-      "description": "Initial beta-diversity graph; PCoA, distance boxes and clustered heatmap remain available in the interactive report"
+      "description": "Initial beta-diversity graph; PCoA, NMDS, distance boxes and clustered heatmap remain available in the interactive report"
     },
     "remove_contaminants": {"type": "boolean", "default": false},
     "contaminant_prevalence_ratio": {"type": "number", "minimum": 1, "default": 2.0},
