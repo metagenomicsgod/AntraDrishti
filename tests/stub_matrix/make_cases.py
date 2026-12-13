@@ -21,8 +21,9 @@ def fastq(rel: str) -> str:
     path = DATA / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     with gzip.open(path, "wt") as handle:
+        # Varied per-base qualities, as real reads have; a flat quality string is refused for DADA2.
         for i in range(3):
-            handle.write(f"@read{i}\nACGTACGTAC\n+\nIIIIIIIIII\n")
+            handle.write(f"@read{i}\nACGTACGTAC\n+\nIHGF?<850+\n")
     return str(path)
 
 

@@ -30,6 +30,20 @@ class RecoveryPolicyTest(unittest.TestCase):
         self.assertEqual(result["classification"], "input_validation")
         self.assertEqual(result["actions"][0]["permission"], "manual")
 
+    def test_flat_quality_scores_get_a_specific_denoiser_diagnosis(self):
+        for log in ("Error rates could not be estimated (this is usually because of very few reads).\n"
+                    "Error in getErrors(err, enforce = TRUE) : Error matrix is NULL.\n"
+                    "Plugin error from dada2: An error was encountered while running DADA2 in R (return code 1)",
+                    "input validation failed: 60 FASTQ file(s) carry only 2 distinct quality score(s) (Q3, Q30)"):
+            result = local_diagnosis(log)
+            self.assertEqual(result["classification"], "no_quality_scores_for_dada2")
+            self.assertEqual(result["actions"][0]["permission"], "approval_required")
+            self.assertTrue(result["actions"][0]["changes_scientific_result"])
+
+    def test_other_dada2_failures_keep_the_generic_diagnosis(self):
+        result = local_diagnosis("Plugin error from dada2: An error was encountered while running DADA2 in R")
+        self.assertEqual(result["classification"], "denoiser_failure")
+
     def test_missing_ion_target_mapping_source_has_a_specific_diagnosis(self):
         result = local_diagnosis(
             "Ion Target Species requires either --ion_target_results or both "

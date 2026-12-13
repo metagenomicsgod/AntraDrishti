@@ -25,6 +25,7 @@ process VALIDATE_INPUTS_PROCESS {
       --samplesheet ${samplesheet} \\
       ${metadataArg} \\
       ${modeArg} ${readTypeArg} \\
+      --denoiser ${params.amplicon_denoiser} \\
       --base-dir ${launchDir} \\
       --output-dir validation
     """
