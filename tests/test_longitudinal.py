@@ -141,7 +141,8 @@ class RunTest(unittest.TestCase):
             self.assertLess(abs(means[("B", "T2", "Parasutterella")]), 2)
             self.assertEqual(means[("A", "T0", "Parasutterella")], 0.0)
             tests = tsv(out / "paired_alpha_tests.tsv")
-            self.assertEqual({r["metric"] for r in tests}, {"shannon", "observed_features", "simpson"})
+            self.assertTrue({"shannon", "observed_features", "simpson", "chao1", "ace", "inverse_simpson"}
+                            <= {r["metric"] for r in tests})
             self.assertEqual(len([r for r in tests if r["metric"] == "shannon"]), 4)  # 2 groups x 2 later timepoints
             self.assertTrue(all(r["note"] for r in tests))  # 3 subjects per group
             perm = tsv(out / "permanova.tsv")

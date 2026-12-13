@@ -11,6 +11,7 @@ process COHORT_STATISTICS {
 
     output:
     path 'cohort_statistics/alpha_diversity.tsv', emit: alpha
+    path 'cohort_statistics/alpha_group_tests.tsv', emit: alpha_tests
     path 'cohort_statistics/bray_curtis.tsv', emit: bray_curtis
     path 'cohort_statistics/dispersion.tsv', emit: dispersion
     path 'cohort_statistics/feature_permutation_tests.tsv', emit: feature_tests
@@ -45,7 +46,7 @@ process COHORT_STATISTICS {
     stub:
     """
     mkdir -p cohort_statistics contaminants
-    touch cohort_statistics/alpha_diversity.tsv cohort_statistics/bray_curtis.tsv cohort_statistics/dispersion.tsv cohort_statistics/feature_permutation_tests.tsv
+    touch cohort_statistics/alpha_diversity.tsv cohort_statistics/alpha_group_tests.tsv cohort_statistics/bray_curtis.tsv cohort_statistics/dispersion.tsv cohort_statistics/feature_permutation_tests.tsv
     echo '{}' > cohort_statistics/${analysis_mode}.statistics_summary.json
     touch contaminants/contaminant_flags.tsv contaminants/analysis_feature_table.tsv
     echo '{}' > contaminants/${analysis_mode}.contaminant_summary.json

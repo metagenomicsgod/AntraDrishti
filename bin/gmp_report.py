@@ -1138,6 +1138,26 @@ def render_html(report: dict) -> str:
         dispersion = data.get("dispersion_test", {})
         key = Path(item['file']).name.replace('.statistics_summary.json', '')
         title, title_note = stats_titles.get(key, (key.replace('_', ' '), ""))
+        community = key != "ion_target_species"
+        anosim = data.get("anosim") or {}
+        anosim_html = (_metric('ANOSIM p', anosim.get('p_value'), f"R { _fmt(anosim.get('r')) }")
+                       if community and anosim else "")
+        alpha_tests = data.get("alpha_group_tests") or [] if community else []
+        alpha_table = ""
+        if data.get("repeated_subjects"):
+            alpha_table += (
+                f'<p class="note"><strong>{_esc(data["repeated_subjects"])} subjects were sampled more than once.</strong> '
+                "These tests treat every sample as independent, which overstates the evidence; use the Over time "
+                "view, where group effects permute whole subjects.</p>")
+        if alpha_tests:
+            alpha_table += (
+                '<p class="note">Alpha diversity between groups: Kruskal-Wallis across all groups. Pairwise '
+                'Wilcoxon rank-sum tests with Benjamini-Hochberg q per metric are in '
+                f'<code>statistics/{_esc(key)}/cohort_statistics/alpha_group_tests.tsv</code>.</p>'
+                '<table><thead><tr><th>Metric</th><th>H</th><th>n</th><th>p</th></tr></thead><tbody>'
+                + "".join(f"<tr><td>{_esc(row.get('metric'))}</td><td>{_fmt(row.get('statistic'))}</td>"
+                          f"<td>{_esc(row.get('n'))}</td><td>{_fmt(row.get('p_value'))}</td></tr>" for row in alpha_tests)
+                + "</tbody></table>")
         stats_sections.append(f"""
         <article class="panel">
           <h3>{_esc(title)}</h3>{title_note}
@@ -1145,7 +1165,8 @@ def render_html(report: dict) -> str:
             {_metric('Samples', data.get('samples'))}{_metric('Features', data.get('features'))}
             {_metric('PERMANOVA p', permanova.get('p_value'), f"pseudo-F { _fmt(permanova.get('pseudo_f')) }")}
             {_metric('Dispersion p', dispersion.get('p_value'), f"F { _fmt(dispersion.get('f')) }")}
-          </div>
+            {anosim_html}
+          </div>{alpha_table}
           <table><tbody>{_rows({'group_column': data.get('group_column'), 'group_sizes': groups,
              'permutations': data.get('permutations'), 'feature_tests_allowed': data.get('inferential_feature_tests_allowed')})}</tbody></table>
         </article>""")

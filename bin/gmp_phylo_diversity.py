@@ -19,7 +19,8 @@ from collections import Counter
 from itertools import combinations
 from pathlib import Path
 
-from gmp_diversity_view import cluster_order, pcoa, render
+from gmp_diversity_metrics import anosim
+from gmp_diversity_view import beta_entry, render
 from gmp_group_summary import Groups
 from gmp_labels import label_note, short_sample_labels
 from gmp_statistics import bh_adjust, one_way_f, permutation_p, pseudo_f
@@ -82,6 +83,7 @@ def tests(faith: list[float], matrices: dict[str, list[list[float]]], labels: li
         result["unifrac"][key] = {
             "permanova": {"pseudo_f": pf, "p_value": permutation_p(pf, lambda x: pseudo_f(d, x), labels, permutations, rng)},
             "dispersion_test": {"f": df, "p_value": permutation_p(df, lambda x: one_way_f(disp, x), labels, permutations, rng)},
+            "anosim": anosim(d, labels, permutations, rng),
         }
     pairs = [(a, b) for a, b in combinations(order, 2)]
     if len(pairs) > 1:
@@ -133,14 +135,9 @@ def calculate(faith_path: Path, weighted: Path, unweighted: Path, metadata: Path
     alpha = [{"sample_id": s, "label": labels[s], "group": display[s],
               "metadata_group": "" if group_of[s] == NO_GROUP else group_of[s],
               "depth": depth, "faith_pd": faith_all[s]} for s in samples]
-    beta = {}
-    for name, distances in matrices.items():
-        coordinates, explained = pcoa(distances)
-        beta[name] = {"explained": explained, "samples": samples, "labels": [labels[s] for s in samples],
-                      "distances": distances, "cluster_order": cluster_order(distances),
-                      "points": [{"sample_id": s, "label": labels[s], "group": display[s],
-                                  "metadata_group": alpha[i]["metadata_group"], "x": p[0], "y": p[1]}
-                                 for i, (s, p) in enumerate(zip(samples, coordinates))]}
+    metadata_group = {row["sample_id"]: row["metadata_group"] for row in alpha}
+    beta = {name: beta_entry(distances, samples, labels, display, metadata_group, seed)
+            for name, distances in matrices.items()}
 
     tested = [i for i, s in enumerate(samples) if group_of[s] != NO_GROUP]
     test_groups = [g for g in order if g != NO_GROUP]
@@ -217,6 +214,8 @@ def stats_html(data: dict) -> str:
         u = s["unifrac"][key]
         rows.append((name, "PERMANOVA", u["permanova"]["pseudo_f"], u["permanova"]["p_value"],
                      u["dispersion_test"]["p_value"]))
+        if u.get("anosim"):
+            rows.append((name, "ANOSIM (R)", u["anosim"]["r"], u["anosim"]["p_value"], None))
     body = "".join(
         f"<tr><td>{m}</td><td>{t}</td><td>{f:.3f}</td><td><strong>{_p(p)}</strong></td>"
         f"<td>{'' if d is None else _p(d)}</td></tr>" for m, t, f, p, d in rows)
@@ -233,7 +232,7 @@ def stats_html(data: dict) -> str:
         f'<p class="caption" style="min-height:0">{sizes} · {data["permutations"]} permutations (seed {data["seed"]}). '
         "A small dispersion p means the groups differ in spread, which can by itself make PERMANOVA significant. "
         "Associations only; they do not show cause.</p>"
-        f'<table class="sample-table"><thead><tr><th>Metric</th><th>Test</th><th>F / pseudo-F</th><th>p</th>'
+        f'<table class="sample-table"><thead><tr><th>Metric</th><th>Test</th><th>F / pseudo-F / R</th><th>p</th>'
         f'<th>Dispersion p</th></tr></thead><tbody>{body}</tbody></table>{pairwise}</section>')
 
 

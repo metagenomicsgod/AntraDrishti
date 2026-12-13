@@ -11,15 +11,16 @@ import math
 from collections import Counter
 from pathlib import Path
 
+from gmp_diversity_metrics import (ALPHA_DEFINITIONS, aitchison_matrix, alpha_metrics, is_counts,
+                                   jensen_shannon, nmds)
 from gmp_labels import label_note, short_sample_labels
 
 
 COLORS =["#176B87", "#C95D3A", "#578A55", "#7C5AA6", "#C89223", "#3F8F88"]
 # [key in each alpha row, button label, axis/title name, decimals in the table]
-ALPHA_METRICS = [["observed", "Observed ASVs / features", "Observed features", 0],
-                 ["shannon", "Shannon", "Shannon index", 3],
-                 ["simpson", "Simpson", "Simpson index", 3],
-                 ["pielou", "Pielou", "Pielou evenness", 3]]
+ALPHA_METRICS = [definition[:4] for definition in ALPHA_DEFINITIONS]
+CLR_PSEUDOCOUNT = 1.0  # added to every count before the centred log-ratio (Aitchison distance)
+NMDS_MAX_SAMPLES = 150  # NMDS is iterative and pure Python; larger cohorts keep PCoA only
 
 
 def read_table(path: Path) -> tuple[list[str], dict[str, list[float]]]:
@@ -155,6 +156,27 @@ def pcoa(distances: list[list[float]]) -> tuple[list[list[float]], list[float]]:
     return coordinates, (explained + [0.0, 0.0])[:2]
 
 
+def beta_entry(distances: list[list[float]], samples: list[str], labels: dict[str, str],
+               display_groups: dict[str, str], original_groups: dict[str, str], seed: int = 17) -> dict:
+    coordinates, explained = pcoa(distances)
+    entry = {
+        "explained": explained,
+        "samples": samples,
+        "labels": [labels[sample] for sample in samples],
+        "distances": distances,
+        "cluster_order": cluster_order(distances),
+        "points": [
+            {"sample_id": sample, "label": labels[sample], "group": display_groups[sample],
+             "metadata_group": original_groups[sample], "x": point[0], "y": point[1]}
+            for sample, point in zip(samples, coordinates)
+        ],
+    }
+    if 3 <= len(samples) <= NMDS_MAX_SAMPLES:
+        points, stress = nmds(distances, start=coordinates, seed=seed)
+        entry["nmds"] = {"points": points, "stress": stress}
+    return entry
+
+
 def calculate(table: Path, metadata: Path | None, group_column: str) -> dict:
     samples, features = read_table(table)
     original_groups, metadata_complete = read_groups(metadata, samples, group_column)
@@ -179,44 +201,25 @@ def calculate(table: Path, metadata: Path | None, group_column: str) -> dict:
             )
     matrix = [[features[feature][index] for feature in features] for index in range(len(samples))]
     labels = short_sample_labels(samples)
+    counts = all(is_counts(values) for values in matrix if sum(values) > 0)
+    metrics = [definition[:4] for definition in ALPHA_DEFINITIONS if counts or not definition[4]]
     alpha = []
     for sample, values in zip(samples, matrix):
-        rel = relative(values)
-        shannon = -sum(value * math.log(value) for value in rel if value > 0)
-        observed = sum(value > 0 for value in values)
         alpha.append({
             "sample_id": sample,
             "label": labels[sample],
             "group": display_groups[sample],
             "metadata_group": original_groups[sample],
             "depth": sum(values),
-            "observed": observed,
-            "shannon": shannon,
-            "simpson": 1 - sum(value * value for value in rel),
-            "pielou": shannon / math.log(observed) if observed > 1 else 0.0,
+            **{key: value for key, value in alpha_metrics(values).items() if key in {m[0] for m in metrics}},
         })
     beta = {}
-    for name, metric in (("Bray-Curtis", bray), ("Jaccard", jaccard)):
-        distances = distance_matrix(matrix, metric)
-        coordinates, explained = pcoa(distances)
-        beta[name] = {
-            "explained": explained,
-            "samples": samples,
-            "labels": [labels[sample] for sample in samples],
-            "distances": distances,
-            "cluster_order": cluster_order(distances),
-            "points": [
-                {
-                    "sample_id": sample,
-                    "label": labels[sample],
-                    "group": display_groups[sample],
-                    "metadata_group": original_groups[sample],
-                    "x": point[0],
-                    "y": point[1],
-                }
-                for sample, point in zip(samples, coordinates)
-            ],
-        }
+    distance_sets = [("Bray-Curtis", distance_matrix(matrix, bray)),
+                     ("Jaccard", distance_matrix(matrix, jaccard)),
+                     ("Jensen-Shannon", distance_matrix(matrix, jensen_shannon)),
+                     ("Aitchison", aitchison_matrix(matrix, CLR_PSEUDOCOUNT))]
+    for name, distances in distance_sets:
+        beta[name] = beta_entry(distances, samples, labels, display_groups, original_groups)
     display_sizes = Counter(display_groups.values())
     return {
         "samples": len(samples),
@@ -231,7 +234,10 @@ def calculate(table: Path, metadata: Path | None, group_column: str) -> dict:
             metadata_complete and len(original_sizes) >= 2 and min(original_sizes.values()) >= 3
         ),
         "label_note": label_note(samples, labels),
-        "alpha_metrics": ALPHA_METRICS,
+        "alpha_metrics": metrics,
+        "count_based_metrics": counts,
+        "clr_pseudocount": CLR_PSEUDOCOUNT,
+        "nmds_stress": {name: entry["nmds"]["stress"] for name, entry in beta.items() if entry.get("nmds")},
         "alpha": alpha,
         "beta": beta,
     }
@@ -258,7 +264,7 @@ h2{font-size:1.05rem;margin:0 0 .25rem}.caption{color:var(--muted);font-size:.82
 </style></head><body>
 <header><h1>__TITLE__</h1><p>__EVIDENCE__ &middot; __SAMPLES__ samples &middot; __FEATURES__</p></header>__STATS__
 <div class="toolbar"><strong>Alpha metric</strong>__ALPHA_BUTTONS__<strong>Alpha graph</strong><button data-alpha-view="sample">Per sample</button><button data-alpha-view="box">Box + points</button><button data-alpha-view="raincloud">Raincloud</button><button data-alpha-view="points">Points</button></div>
-<div class="toolbar"><strong>Beta metric</strong>__BETA_BUTTONS__<strong>Beta graph</strong><button data-beta-view="pcoa">PCoA</button><button data-beta-view="distance">Distance boxes</button><button data-beta-view="heatmap">Clustered heatmap</button></div>
+<div class="toolbar"><strong>Beta metric</strong>__BETA_BUTTONS__<strong>Beta graph</strong><button data-beta-view="pcoa">PCoA</button><button data-beta-view="nmds">NMDS</button><button data-beta-view="distance">Distance boxes</button><button data-beta-view="heatmap">Clustered heatmap</button></div>
 <main>
 <section><h2 id="alpha-title">Observed features</h2><p id="alpha-caption" class="caption"></p><div class="exportbar"><span>Download</span><button data-export="alpha" data-format="svg">SVG</button><button data-export="alpha" data-format="png">PNG</button><button data-export="alpha" data-format="jpeg">JPEG</button><button data-export="alpha" data-format="tiff">TIFF</button><button data-export="alpha" data-format="pdf">PDF</button></div><svg id="alpha" viewBox="0 0 660 430" role="img" aria-labelledby="alpha-title"></svg></section>
 <section><h2 id="beta-title">Bray-Curtis PCoA</h2><p id="beta-caption" class="caption"></p><div class="exportbar"><span>Download</span><button data-export="beta" data-format="svg">SVG</button><button data-export="beta" data-format="png">PNG</button><button data-export="beta" data-format="jpeg">JPEG</button><button data-export="beta" data-format="tiff">TIFF</button><button data-export="beta" data-format="pdf">PDF</button></div><svg id="beta" viewBox="0 0 660 430" role="img" aria-labelledby="beta-title"></svg></section>
@@ -277,18 +283,20 @@ function quantile(values,p){const v=[...values].sort((a,b)=>a-b),h=(v.length-1)*
 function boxStats(values){const sorted=[...values].sort((a,b)=>a-b),q1=quantile(sorted,.25),median=quantile(sorted,.5),q3=quantile(sorted,.75),iqr=q3-q1,lowerFence=q1-1.5*iqr,upperFence=q3+1.5*iqr,inside=sorted.filter(v=>v>=lowerFence&&v<=upperFence);return{q1,median,q3,low:inside[0]??sorted[0],high:inside[inside.length-1]??sorted[sorted.length-1]}}
 function jitter(id,index,span=34){let h=0;for(const c of id)h=(h*31+c.charCodeAt(0))>>>0;return(((h%1000)/999)-.5)*span+((index%3)-1)*1.5}
 function axes(s,lo,hi,L,T,W,H,digits=2){for(let i=0;i<5;i++){const y=T+H*i/4,v=hi-(hi-lo)*i/4;s.append(el('line',{x1:L,x2:L+W,y1:y,y2:y,class:'grid'}));s.append(el('text',{x:L-9,y:y+4,'text-anchor':'end',class:'muted'},v.toFixed(digits)))}s.append(el('line',{x1:L,x2:L,y1:T,y2:T+H,class:'axis'}));s.append(el('line',{x1:L,x2:L+W,y1:T+H,y2:T+H,class:'axis'}))}
-function effectiveRange(values,metric){const range=extent(values),lo=Math.max(0,range[0]),hi=(metric==='simpson'||metric==='pielou')?Math.min(1,range[1]):range[1];return hi<=lo?[lo,lo+1]:[lo,hi]}
+const UNIT=['simpson','pielou','evar','gini_dominance','low_abundance_rarity','goods_coverage'];
+function dec(m){const d=D.alpha_metrics.find(x=>x[0]===m);return d?d[3]:3}
+function effectiveRange(values,metric){const range=extent(values),lo=Math.max(0,range[0]),hi=UNIT.includes(metric)?Math.min(1,range[1]):range[1];return hi<=lo?[lo,lo+1]:[lo,hi]}
 function densityPath(values,x,yOf,width){if(values.length<3)return'';const [lo,hi]=extent(values),steps=28,sd=Math.sqrt(values.reduce((s,v)=>s+(v-values.reduce((a,b)=>a+b,0)/values.length)**2,0)/Math.max(1,values.length-1)),band=Math.max(sd*.65,(hi-lo)/12,1e-6),dens=[];for(let i=0;i<=steps;i++){const v=lo+(hi-lo)*i/steps,d=values.reduce((sum,p)=>sum+Math.exp(-.5*((v-p)/band)**2),0);dens.push([v,d])}const max=Math.max(...dens.map(d=>d[1]))||1;const right=dens.map(([v,d])=>`${x+d/max*width},${yOf(v)}`).join(' L '),left=[...dens].reverse().map(([v])=>`${x},${yOf(v)}`).join(' L ');return`M ${right} L ${left} Z`}
-function drawDistribution(svg,series,options={}){clear(svg);svg.setAttribute('viewBox','0 0 660 430');const all=series.flatMap(g=>g.rows.map(r=>r.value)),[lo,hi]=effectiveRange(all,options.metric||''),L=72,R=20,T=24,B=86,W=660-L-R,H=430-T-B,yOf=v=>T+H-(v-lo)/(hi-lo)*H;axes(svg,lo,hi,L,T,W,H,options.metric==='observed'?0:2);if(options.yLabel)svg.append(el('text',{x:16,y:T+H/2,transform:`rotate(-90 16 ${T+H/2})`,'text-anchor':'middle',class:'muted'},options.yLabel));series.forEach((item,gi)=>{const x=L+W*(gi+.5)/series.length,color=C[gi%C.length],boxWidth=Math.min(58,W/series.length*.46),values=item.rows.map(r=>r.value);svg.append(el('text',{x,y:T+H+24,'text-anchor':'middle'},item.group.length>18?item.group.slice(0,17)+'…':item.group));svg.append(el('text',{x,y:T+H+42,'text-anchor':'middle',class:'muted'},'n = '+values.length));if(options.violin&&values.length>=3){svg.append(el('path',{d:densityPath(values,x,yOf,Math.min(42,W/series.length*.34)),fill:color,'fill-opacity':.17,stroke:color,'stroke-width':1.2}))}if(options.box&&values.length>=2){const b=boxStats(values),yQ1=yOf(b.q1),yQ3=yOf(b.q3),yMed=yOf(b.median),yLow=yOf(b.low),yHigh=yOf(b.high);svg.append(el('line',{x1:x,x2:x,y1:yHigh,y2:yQ3,stroke:color,'stroke-width':1.5}));svg.append(el('line',{x1:x,x2:x,y1:yQ1,y2:yLow,stroke:color,'stroke-width':1.5}));svg.append(el('line',{x1:x-boxWidth*.28,x2:x+boxWidth*.28,y1:yHigh,y2:yHigh,stroke:color,'stroke-width':1.5}));svg.append(el('line',{x1:x-boxWidth*.28,x2:x+boxWidth*.28,y1:yLow,y2:yLow,stroke:color,'stroke-width':1.5}));svg.append(el('rect',{x:x-boxWidth/2,y:Math.min(yQ3,yQ1),width:boxWidth,height:Math.max(1,Math.abs(yQ1-yQ3)),fill:'white','fill-opacity':.82,stroke:color,'stroke-width':2,rx:2}));svg.append(el('line',{x1:x-boxWidth/2,x2:x+boxWidth/2,y1:yMed,y2:yMed,stroke:color,'stroke-width':3}));svg.append(el('title',{},item.group+' · median '+b.median.toFixed(3)+' · IQR '+b.q1.toFixed(3)+'–'+b.q3.toFixed(3)))}const digits=options.metric==='observed'?0:3,placed=[];item.rows.forEach((r,ri)=>{const y=yOf(r.value),j=jitter(r.id,ri,Math.min(40,W/series.length*.38)),c=el('circle',{cx:x+j,cy:y,r:4.6,fill:color,class:'point'});c.append(el('title',{},(r.full||r.id)+': '+r.value.toFixed(digits)+(r.depth!=null?' · '+Math.round(r.depth).toLocaleString()+' reads':'')));svg.append(c);placed.push({px:x+j,py:y,label:r.label||r.id})});if(options.labels&&placed.length<=20&&series.length<=4){const lx=x+Math.max(boxWidth/2,22)+16;placed.sort((a,b)=>a.py-b.py);let last=-1e9;placed.forEach(p=>{p.ly=Math.max(p.py+3.5,last+12.5);last=p.ly});const over=last-(T+H);if(over>0)placed.forEach(p=>p.ly-=over);placed.forEach(p=>{svg.append(el('line',{x1:p.px+5,y1:p.py,x2:lx-3,y2:p.ly-3.5,stroke:'#a9b4b0','stroke-width':.8}));svg.append(el('text',{x:lx,y:p.ly,class:'pt-label'},mid(p.label,24)))})}})}
-function drawSampleBars(svg,rows,metric,name){clear(svg);const sorted=[...rows].sort((a,b)=>b.value-a.value),n=sorted.length,L=150,R=80,T=40,B=46,rowH=Math.max(22,Math.min(46,(430-T-B)/Math.max(n,1))),H=rowH*n,W=660-L-R,total=Math.max(430,T+H+B);svg.setAttribute('viewBox','0 0 660 '+total);const vals=sorted.map(r=>r.value),top=Math.max(...vals,0),hi=(metric==='simpson'||metric==='pielou')?Math.min(1,top*1.08)||1:top*1.08||1,xOf=v=>L+v/hi*W,gs=groups(D.alpha),med=quantile(vals,.5),digits=metric==='observed'?0:3;for(let i=0;i<=4;i++){const x=L+W*i/4;svg.append(el('line',{x1:x,x2:x,y1:T,y2:T+H,class:'grid'}));svg.append(el('text',{x,y:T+H+16,'text-anchor':'middle',class:'muted'},(hi*i/4).toFixed(digits)))}sorted.forEach((r,i)=>{const y=T+i*rowH+rowH/2,color=C[gs.indexOf(r.group)%C.length];svg.append(el('text',{x:L-8,y:y+4,'text-anchor':'end'},mid(r.label,24)));svg.append(el('line',{x1:L,x2:xOf(r.value),y1:y,y2:y,stroke:color,'stroke-width':2.4}));const c=el('circle',{cx:xOf(r.value),cy:y,r:5.5,fill:color,class:'point'});c.append(el('title',{},r.full+' · '+r.group+' · '+name+' '+r.value.toFixed(digits)+' · '+Math.round(r.depth).toLocaleString()+' reads'));svg.append(c);svg.append(el('text',{x:xOf(r.value)+9,y:y+4,class:'muted'},r.value.toFixed(digits)))});svg.append(el('line',{x1:xOf(med),x2:xOf(med),y1:T-10,y2:T+H,stroke:'#a94e34','stroke-dasharray':'5 4','stroke-width':1.4}));svg.append(el('text',{x:xOf(med),y:T-15,'text-anchor':'middle',class:'median'},'cohort median '+med.toFixed(digits)));svg.append(el('text',{x:L+W/2,y:T+H+36,'text-anchor':'middle',class:'muted'},name))}
+function drawDistribution(svg,series,options={}){clear(svg);svg.setAttribute('viewBox','0 0 660 430');const all=series.flatMap(g=>g.rows.map(r=>r.value)),[lo,hi]=effectiveRange(all,options.metric||''),L=72,R=20,T=24,B=86,W=660-L-R,H=430-T-B,yOf=v=>T+H-(v-lo)/(hi-lo)*H;axes(svg,lo,hi,L,T,W,H,options.metric==='distance'?2:dec(options.metric));if(options.yLabel)svg.append(el('text',{x:16,y:T+H/2,transform:`rotate(-90 16 ${T+H/2})`,'text-anchor':'middle',class:'muted'},options.yLabel));series.forEach((item,gi)=>{const x=L+W*(gi+.5)/series.length,color=C[gi%C.length],boxWidth=Math.min(58,W/series.length*.46),values=item.rows.map(r=>r.value);svg.append(el('text',{x,y:T+H+24,'text-anchor':'middle'},item.group.length>18?item.group.slice(0,17)+'…':item.group));svg.append(el('text',{x,y:T+H+42,'text-anchor':'middle',class:'muted'},'n = '+values.length));if(options.violin&&values.length>=3){svg.append(el('path',{d:densityPath(values,x,yOf,Math.min(42,W/series.length*.34)),fill:color,'fill-opacity':.17,stroke:color,'stroke-width':1.2}))}if(options.box&&values.length>=2){const b=boxStats(values),yQ1=yOf(b.q1),yQ3=yOf(b.q3),yMed=yOf(b.median),yLow=yOf(b.low),yHigh=yOf(b.high);svg.append(el('line',{x1:x,x2:x,y1:yHigh,y2:yQ3,stroke:color,'stroke-width':1.5}));svg.append(el('line',{x1:x,x2:x,y1:yQ1,y2:yLow,stroke:color,'stroke-width':1.5}));svg.append(el('line',{x1:x-boxWidth*.28,x2:x+boxWidth*.28,y1:yHigh,y2:yHigh,stroke:color,'stroke-width':1.5}));svg.append(el('line',{x1:x-boxWidth*.28,x2:x+boxWidth*.28,y1:yLow,y2:yLow,stroke:color,'stroke-width':1.5}));svg.append(el('rect',{x:x-boxWidth/2,y:Math.min(yQ3,yQ1),width:boxWidth,height:Math.max(1,Math.abs(yQ1-yQ3)),fill:'white','fill-opacity':.82,stroke:color,'stroke-width':2,rx:2}));svg.append(el('line',{x1:x-boxWidth/2,x2:x+boxWidth/2,y1:yMed,y2:yMed,stroke:color,'stroke-width':3}));svg.append(el('title',{},item.group+' · median '+b.median.toFixed(3)+' · IQR '+b.q1.toFixed(3)+'–'+b.q3.toFixed(3)))}const digits=options.metric==='distance'?3:dec(options.metric),placed=[];item.rows.forEach((r,ri)=>{const y=yOf(r.value),j=jitter(r.id,ri,Math.min(40,W/series.length*.38)),c=el('circle',{cx:x+j,cy:y,r:4.6,fill:color,class:'point'});c.append(el('title',{},(r.full||r.id)+': '+r.value.toFixed(digits)+(r.depth!=null?' · '+Math.round(r.depth).toLocaleString()+' reads':'')));svg.append(c);placed.push({px:x+j,py:y,label:r.label||r.id})});if(options.labels&&placed.length<=20&&series.length<=4){const lx=x+Math.max(boxWidth/2,22)+16;placed.sort((a,b)=>a.py-b.py);let last=-1e9;placed.forEach(p=>{p.ly=Math.max(p.py+3.5,last+12.5);last=p.ly});const over=last-(T+H);if(over>0)placed.forEach(p=>p.ly-=over);placed.forEach(p=>{svg.append(el('line',{x1:p.px+5,y1:p.py,x2:lx-3,y2:p.ly-3.5,stroke:'#a9b4b0','stroke-width':.8}));svg.append(el('text',{x:lx,y:p.ly,class:'pt-label'},mid(p.label,24)))})}})}
+function drawSampleBars(svg,rows,metric,name){clear(svg);const sorted=[...rows].sort((a,b)=>b.value-a.value),n=sorted.length,L=150,R=80,T=40,B=46,rowH=Math.max(22,Math.min(46,(430-T-B)/Math.max(n,1))),H=rowH*n,W=660-L-R,total=Math.max(430,T+H+B);svg.setAttribute('viewBox','0 0 660 '+total);const vals=sorted.map(r=>r.value),top=Math.max(...vals,0),hi=UNIT.includes(metric)?Math.min(1,top*1.08)||1:top*1.08||1,xOf=v=>L+v/hi*W,gs=groups(D.alpha),med=quantile(vals,.5),digits=dec(metric);for(let i=0;i<=4;i++){const x=L+W*i/4;svg.append(el('line',{x1:x,x2:x,y1:T,y2:T+H,class:'grid'}));svg.append(el('text',{x,y:T+H+16,'text-anchor':'middle',class:'muted'},(hi*i/4).toFixed(digits)))}sorted.forEach((r,i)=>{const y=T+i*rowH+rowH/2,color=C[gs.indexOf(r.group)%C.length];svg.append(el('text',{x:L-8,y:y+4,'text-anchor':'end'},mid(r.label,24)));svg.append(el('line',{x1:L,x2:xOf(r.value),y1:y,y2:y,stroke:color,'stroke-width':2.4}));const c=el('circle',{cx:xOf(r.value),cy:y,r:5.5,fill:color,class:'point'});c.append(el('title',{},r.full+' · '+r.group+' · '+name+' '+r.value.toFixed(digits)+' · '+Math.round(r.depth).toLocaleString()+' reads'));svg.append(c);svg.append(el('text',{x:xOf(r.value)+9,y:y+4,class:'muted'},r.value.toFixed(digits)))});svg.append(el('line',{x1:xOf(med),x2:xOf(med),y1:T-10,y2:T+H,stroke:'#a94e34','stroke-dasharray':'5 4','stroke-width':1.4}));svg.append(el('text',{x:xOf(med),y:T-15,'text-anchor':'middle',class:'median'},'cohort median '+med.toFixed(digits)));svg.append(el('text',{x:L+W/2,y:T+H+36,'text-anchor':'middle',class:'muted'},name))}
 function drawAlpha(){const names=Object.fromEntries(D.alpha_metrics.map(m=>[m[0],m[2]])),views={sample:'per sample',box:'box + individual samples',raincloud:'raincloud (density + box + samples)',points:'individual samples'},svg=document.getElementById('alpha'),rows=D.alpha.filter(r=>r[alphaMetric]!=null).map(r=>({id:r.sample_id,full:r.sample_id,label:r.label||r.sample_id,group:r.group,depth:r.depth,value:r[alphaMetric]}));if(alphaView==='sample'){drawSampleBars(svg,rows,alphaMetric,names[alphaMetric])}else{const series=groups(rows).map(group=>({group,rows:rows.filter(r=>r.group===group)}));drawDistribution(svg,series,{metric:alphaMetric,box:alphaView!=='points',violin:alphaView==='raincloud',labels:true,yLabel:names[alphaMetric]})}document.getElementById('alpha-title').textContent=names[alphaMetric]+' — '+views[alphaView];const pooled=D.group_display_mode==='cohort';document.getElementById('alpha-caption').textContent=(alphaView==='sample'?'One row per sample, sorted by value; the dashed line is the pooled cohort median'+(pooled?'.':'; colour shows '+D.group_column+'.'):pooled?(D.alpha.length<=20?'The box summarises the pooled cohort; each labelled point is one sample.':'The box summarises the pooled cohort; each point is one sample (hover for its ID). Choose “Per sample” to see every sample labelled.'):'Samples are grouped by '+D.group_column+'; singleton groups remain points without a box.')+(D.label_note?' '+D.label_note:'')+(D.depth_note||' Values depend on sequencing depth; compare samples with similar read counts.')}
 function ellipse(svg,rows,xOf,yOf,color){if(rows.length<3)return;const mx=rows.reduce((s,p)=>s+p.x,0)/rows.length,my=rows.reduce((s,p)=>s+p.y,0)/rows.length,vx=rows.reduce((s,p)=>s+(p.x-mx)**2,0)/(rows.length-1),vy=rows.reduce((s,p)=>s+(p.y-my)**2,0)/(rows.length-1),cv=rows.reduce((s,p)=>s+(p.x-mx)*(p.y-my),0)/(rows.length-1),term=Math.sqrt(Math.max(0,(vx-vy)**2+4*cv*cv)),l1=(vx+vy+term)/2,l2=Math.max(0,(vx+vy-term)/2),angle=.5*Math.atan2(2*cv,vx-vy)*180/Math.PI,rx=Math.abs(xOf(mx+1.5*Math.sqrt(l1))-xOf(mx)),ry=Math.abs(yOf(my+1.5*Math.sqrt(l2))-yOf(my));svg.append(el('ellipse',{cx:xOf(mx),cy:yOf(my),rx,ry,fill:color,'fill-opacity':.045,stroke:color,'stroke-width':1.4,'stroke-dasharray':'5 3','clip-path':'url(#pcoa-clip)',transform:`rotate(${-angle} ${xOf(mx)} ${yOf(my)})`}))}
-function drawPcoa(metric){const s=document.getElementById('beta');clear(s);s.setAttribute('viewBox','0 0 660 430');const b=D.beta[metric],pts=b.points,gs=groups(pts),[xmin,xmax]=extent(pts.map(p=>p.x)),[ymin,ymax]=extent(pts.map(p=>p.y)),L=72,R=24,T=46,B=64,W=660-L-R,H=430-T-B,xOf=v=>L+(v-xmin)/(xmax-xmin)*W,yOf=v=>T+H-(v-ymin)/(ymax-ymin)*H,defs=el('defs'),clip=el('clipPath',{id:'pcoa-clip'});clip.append(el('rect',{x:L,y:T,width:W,height:H}));defs.append(clip);s.append(defs);for(let i=0;i<5;i++){const x=L+W*i/4,y=T+H*i/4;s.append(el('line',{x1:x,x2:x,y1:T,y2:T+H,class:'grid'}));s.append(el('line',{x1:L,x2:L+W,y1:y,y2:y,class:'grid'}))}s.append(el('line',{x1:L,x2:L,y1:T,y2:T+H,class:'axis'}));s.append(el('line',{x1:L,x2:L+W,y1:T+H,y2:T+H,class:'axis'}));gs.forEach((g,gi)=>{const color=C[gi%C.length],lx=L+gi*(W/Math.max(1,gs.length));s.append(el('circle',{cx:lx+5,cy:18,r:5,fill:color}));s.append(el('text',{x:lx+15,y:22},g.length>18?g.slice(0,17)+'…':g));if(gs.length>=2)ellipse(s,pts.filter(p=>p.group===g),xOf,yOf,color)});pts.forEach(p=>{const color=C[gs.indexOf(p.group)%C.length],x=xOf(p.x),y=yOf(p.y);const dot=el('circle',{cx:x,cy:y,r:6,fill:color,class:'point'});dot.append(el('title',{},p.sample_id+' · '+p.group));s.append(dot);const lab=p.label||p.sample_id;const nearRight=x>L+W-95;if(pts.length<=24)s.append(el('text',{x:nearRight?x-8:x+8,y:y-7,class:'pt-label','text-anchor':nearRight?'end':'start'},mid(lab,22)))});s.append(el('text',{x:L+W/2,y:416,'text-anchor':'middle'},'PCoA 1 ('+b.explained[0].toFixed(1)+'%)'));s.append(el('text',{x:16,y:T+H/2,transform:'rotate(-90 16 '+(T+H/2)+')','text-anchor':'middle'},'PCoA 2 ('+b.explained[1].toFixed(1)+'%)'))}
+function drawPcoa(metric,nm=false){const s=document.getElementById('beta');clear(s);s.setAttribute('viewBox','0 0 660 430');const b=D.beta[metric],pts=nm?b.points.map((p,i)=>({...p,x:b.nmds.points[i][0],y:b.nmds.points[i][1]})):b.points,gs=groups(pts),[xmin,xmax]=extent(pts.map(p=>p.x)),[ymin,ymax]=extent(pts.map(p=>p.y)),L=72,R=24,T=46,B=64,W=660-L-R,H=430-T-B,xOf=v=>L+(v-xmin)/(xmax-xmin)*W,yOf=v=>T+H-(v-ymin)/(ymax-ymin)*H,defs=el('defs'),clip=el('clipPath',{id:'pcoa-clip'});clip.append(el('rect',{x:L,y:T,width:W,height:H}));defs.append(clip);s.append(defs);for(let i=0;i<5;i++){const x=L+W*i/4,y=T+H*i/4;s.append(el('line',{x1:x,x2:x,y1:T,y2:T+H,class:'grid'}));s.append(el('line',{x1:L,x2:L+W,y1:y,y2:y,class:'grid'}))}s.append(el('line',{x1:L,x2:L,y1:T,y2:T+H,class:'axis'}));s.append(el('line',{x1:L,x2:L+W,y1:T+H,y2:T+H,class:'axis'}));gs.forEach((g,gi)=>{const color=C[gi%C.length],lx=L+gi*(W/Math.max(1,gs.length));s.append(el('circle',{cx:lx+5,cy:18,r:5,fill:color}));s.append(el('text',{x:lx+15,y:22},g.length>18?g.slice(0,17)+'…':g));if(gs.length>=2)ellipse(s,pts.filter(p=>p.group===g),xOf,yOf,color)});pts.forEach(p=>{const color=C[gs.indexOf(p.group)%C.length],x=xOf(p.x),y=yOf(p.y);const dot=el('circle',{cx:x,cy:y,r:6,fill:color,class:'point'});dot.append(el('title',{},p.sample_id+' · '+p.group));s.append(dot);const lab=p.label||p.sample_id;const nearRight=x>L+W-95;if(pts.length<=24)s.append(el('text',{x:nearRight?x-8:x+8,y:y-7,class:'pt-label','text-anchor':nearRight?'end':'start'},mid(lab,22)))});s.append(el('text',{x:L+W/2,y:416,'text-anchor':'middle'},nm?'NMDS 1':'PCoA 1 ('+b.explained[0].toFixed(1)+'%)'));s.append(el('text',{x:16,y:T+H/2,transform:'rotate(-90 16 '+(T+H/2)+')','text-anchor':'middle'},nm?'NMDS 2':'PCoA 2 ('+b.explained[1].toFixed(1)+'%)'))}
 function distanceSeries(metric){const b=D.beta[metric],pts=b.points,gs=groups(pts),series=[];gs.forEach(group=>{const indices=pts.map((p,i)=>p.group===group?i:-1).filter(i=>i>=0),rows=[];for(let a=0;a<indices.length;a++)for(let c=0;c<a;c++)rows.push({id:pts[indices[a]].sample_id+' ↔ '+pts[indices[c]].sample_id,value:b.distances[indices[a]][indices[c]]});if(rows.length)series.push({group:group+' within',rows})});if(series.length===0){const rows=[];for(let i=0;i<pts.length;i++)for(let j=0;j<i;j++)rows.push({id:pts[i].sample_id+' ↔ '+pts[j].sample_id,value:b.distances[i][j]});series.push({group:'All pairwise',rows})}return series}
 function drawDistance(metric){drawDistribution(document.getElementById('beta'),distanceSeries(metric),{metric:'distance',box:true,violin:true})}
 function heatColor(value,max){const t=max?value/max:0,r=Math.round(242+(182-242)*t),g=Math.round(247+(74-247)*t),b=Math.round(244+(55-244)*t);return`rgb(${r},${g},${b})`}
 function drawHeatmap(metric){const s=document.getElementById('beta');clear(s);s.setAttribute('viewBox','0 0 660 430');const b=D.beta[metric],lab=b.labels||b.samples,order=b.cluster_order,n=order.length,L=115,T=75,cell=Math.max(.6,Math.min(24,300/n)),max=Math.max(...b.distances.flat())||1;order.forEach((row,ri)=>{order.forEach((col,ci)=>{const v=b.distances[row][col],rect=el('rect',{x:L+ci*cell,y:T+ri*cell,width:cell+.2,height:cell+.2,fill:heatColor(v,max)});rect.append(el('title',{},b.samples[row]+' ↔ '+b.samples[col]+': '+v.toFixed(4)));s.append(rect)});if(n<=24)s.append(el('text',{x:L-6,y:T+(ri+.72)*cell,'text-anchor':'end'},mid(lab[row],18)))});if(n<=24)order.forEach((col,ci)=>s.append(el('text',{x:L+(ci+.55)*cell,y:T-6,transform:`rotate(-55 ${L+(ci+.55)*cell} ${T-6})`},mid(lab[col],16))));const sy=T+n*cell+17;s.append(el('text',{x:L,y:sy+11,class:'muted'},'Colour scale: '+metric+' distance'));const sx=L+225;for(let i=0;i<100;i++)s.append(el('rect',{x:sx+i*2,y:sy,width:2.2,height:12,fill:heatColor(i/99,1)}));[0,.25,.5,.75,1].forEach(f=>{s.append(el('line',{x1:sx+f*198,x2:sx+f*198,y1:sy+12,y2:sy+16,class:'axis'}));s.append(el('text',{x:sx+f*198,y:sy+26,'text-anchor':'middle',class:'muted'},(f*max).toFixed(2)))});s.append(el('text',{x:sx+212,y:sy+11,class:'muted'},'0 = identical'))}
-function drawBeta(){if(betaView==='pcoa')drawPcoa(betaMetric);else if(betaView==='distance')drawDistance(betaMetric);else drawHeatmap(betaMetric);const labels={pcoa:'PCoA ordination',distance:'within-group distance distribution',heatmap:'clustered distance heatmap'};document.getElementById('beta-title').textContent=betaMetric+' — '+labels[betaView];document.getElementById('beta-caption').textContent=betaView==='pcoa'?(D.group_display_mode==='cohort'?'Points are samples. No comparison groups were supplied, so no group ellipses are drawn.':'Points are samples; dashed ellipses show 1.5 standard deviations for groups with n ≥ 3.')+' Labels are printed for up to 24 samples; hover a point for its complete ID.':betaView==='distance'?'Boxes and rainclouds summarize within-group pairwise dissimilarities.':'Every sample-to-sample distance is shown; ordering uses average-linkage clustering.'}
+function drawBeta(){const b=D.beta[betaMetric],hasNmds=!!(b.nmds&&b.nmds.points),nm=betaView==='nmds'&&hasNmds;if(betaView==='pcoa'||betaView==='nmds')drawPcoa(betaMetric,nm);else if(betaView==='distance')drawDistance(betaMetric);else drawHeatmap(betaMetric);const labels={pcoa:'PCoA ordination',nmds:nm?'NMDS ordination (stress '+b.nmds.stress.toFixed(3)+')':'PCoA ordination (NMDS not computed)',distance:'within-group distance distribution',heatmap:'clustered distance heatmap'};document.getElementById('beta-title').textContent=betaMetric+' — '+labels[betaView];document.getElementById('beta-caption').textContent=betaView==='nmds'?(nm?'Non-metric MDS keeps the rank order of the distances; axes have no units. Kruskal stress-1 below 0.1 is a good fit, above 0.2 a poor one.':'NMDS was not computed for this distance (fewer than 3 or more than '+150+' samples, or a tree-based view); PCoA is shown instead.'):betaView==='pcoa'?(D.group_display_mode==='cohort'?'Points are samples. No comparison groups were supplied, so no group ellipses are drawn.':'Points are samples; dashed ellipses show 1.5 standard deviations for groups with n ≥ 3.')+' Labels are printed for up to 24 samples; hover a point for its complete ID.':betaView==='distance'?'Boxes and rainclouds summarize within-group pairwise dissimilarities.':'Every sample-to-sample distance is shown; ordering uses average-linkage clustering.'}
 const EXPORT_STYLE='.axis{stroke:#7e8a86;stroke-width:1}.grid{stroke:#dfe6e3;stroke-width:1}text{fill:#21312d;font:11px Arial,sans-serif}.muted{fill:#64736e}.point{stroke:white;stroke-width:1.3}.pt-label{font-size:10.5px}.median{fill:#a94e34}';
 function svgSize(svg){const v=svg.viewBox.baseVal;return{w:Math.round((v&&v.width||660)*3),h:Math.round((v&&v.height||430)*3)}}
 function chartName(id){const title=document.getElementById(id+'-title').textContent.trim().toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');return'antradrishti-'+title}
@@ -385,16 +393,21 @@ def main() -> int:
     parser.add_argument("--metadata", type=Path)
     parser.add_argument("--group-column", default="group")
     parser.add_argument("--alpha-view", choices=("sample", "box", "raincloud", "points"), default="box")
-    parser.add_argument("--beta-view", choices=("pcoa", "distance", "heatmap"), default="pcoa")
+    parser.add_argument("--beta-view", choices=("pcoa", "nmds", "distance", "heatmap"), default="pcoa")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--summary", type=Path, required=True)
     args = parser.parse_args()
     data = calculate(args.feature_table, args.metadata, args.group_column)
-    render(data, args.output, args.alpha_view, args.beta_view)
+    render(data, args.output, args.alpha_view, args.beta_view,
+           method=("Alpha metrics are computed on each library's unrarefied read counts; Chao1, ACE, Fisher's alpha "
+                   "and Good's coverage use singleton and doubleton counts and are left out when the table is not "
+                   "integer counts. Gini dominance is taken over every feature in the table. Jensen-Shannon is the "
+                   "square root of the base-2 divergence; Aitchison is the Euclidean distance after a centred "
+                   f"log-ratio transform with a pseudocount of {CLR_PSEUDOCOUNT:g}."))
     args.summary.parent.mkdir(parents=True, exist_ok=True)
     summary = {key: value for key, value in data.items() if key not in {"alpha", "beta"}}
     summary["available_alpha_graphs"] = ["sample", "box", "raincloud", "points"]
-    summary["available_beta_graphs"] = ["pcoa", "distance", "heatmap"]
+    summary["available_beta_graphs"] = ["pcoa", "nmds", "distance", "heatmap"]
     summary["default_alpha_graph"] = args.alpha_view
     summary["default_beta_graph"] = args.beta_view
     args.summary.write_text(json.dumps(summary, indent=2), encoding="utf-8")

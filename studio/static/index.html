@@ -277,9 +277,10 @@ SRR33285921</textarea>
             </div>
             <details><summary>Diversity visualization</summary>
               <p class="helper">These set the first view in the report. Every compatible view remains available interactively and can be downloaded as SVG, PNG, JPEG, TIFF or PDF.</p>
+              <p class="helper">Metrics computed for every run: alpha — observed features, Chao1, ACE, Shannon, Simpson, inverse Simpson, Pielou and Evar evenness, Fisher's alpha, Gini dominance, low-abundance rarity and Good's coverage (plus Faith PD with a rarefaction depth); beta — Bray-Curtis, Jaccard, Jensen-Shannon and Aitchison (plus weighted and unweighted UniFrac), shown as PCoA or NMDS. With replicated groups: Kruskal-Wallis and pairwise Wilcoxon tests for each alpha metric, and PERMANOVA, ANOSIM and a dispersion test for beta diversity.</p>
               <div class="form-grid details-grid">
                 <label>Default alpha-diversity graph<select name="diversity_alpha_view"><option value="sample">Per sample (labelled, sorted)</option><option value="box" selected>Box plot + individual points</option><option value="raincloud">Raincloud (density + box + points)</option><option value="points">Individual sample points</option></select></label>
-                <label>Default beta-diversity graph<select name="diversity_beta_view"><option value="pcoa" selected>PCoA ordination</option><option value="distance">Within-group distance box plots</option><option value="heatmap">Clustered sample-distance heatmap</option></select></label>
+                <label>Default beta-diversity graph<select name="diversity_beta_view"><option value="pcoa" selected>PCoA ordination</option><option value="nmds">NMDS ordination</option><option value="distance">Within-group distance box plots</option><option value="heatmap">Clustered sample-distance heatmap</option></select></label>
               </div>
               <div class="detected"><b>Automatic validity safeguard:</b> if comparison groups have no replication, AntraDrishti shows one descriptive cohort boxplot instead of misleading one-point group boxes. Add at least two samples per group for group distributions and at least three per group for inferential statistics.</div>
             </details>
