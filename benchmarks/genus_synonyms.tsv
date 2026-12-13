@@ -1,0 +1,6 @@
+group	members	reason
+escherichia	escherichia|shigella|escherichia-shigella	SILVA merges Escherichia and Shigella as Escherichia-Shigella; the V4 region cannot separate them
+cutibacterium	cutibacterium|propionibacterium	Propionibacterium acnes was reclassified as Cutibacterium acnes (Scholz & Kilian 2016, IJSEM 66:4422)
+phocaeicola	phocaeicola|bacteroides	Bacteroides vulgatus was reclassified as Phocaeicola vulgatus (Garcia-Lopez et al. 2019); SILVA 138 still uses Bacteroides
+cereibacter	cereibacter|rhodobacter	Rhodobacter sphaeroides was reclassified as Cereibacter sphaeroides (Hördt et al. 2020, Front Microbiol 11:468); confirmed here by exact match of the labelled ASV to the strain's 16S sequence
+schaalia	schaalia|pauljensenia|actinomyces	Actinomyces odontolyticus was reclassified as Schaalia odontolytica (Nouioui et al. 2018, Front Microbiol 9:2007); GTDB and Greengenes2 place it in Pauljensenia; confirmed here by exact match of the labelled ASV to the strain's 16S sequence

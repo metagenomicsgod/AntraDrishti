@@ -43,6 +43,14 @@ SYNONYMS = {
 CLASS_SYNONYMS = {"actinomycetia": "actinobacteria"}
 GG2_TAG = re.compile(r"_\d{4,}$")
 GTDB_SPLIT = re.compile(r"_[A-Z]{1,2}$")
+SENSU_STRICTO = re.compile(r"[ _]sensu[ _]stricto([ _]\d+)?$", re.IGNORECASE)
+# Ranks above genus where GTDB/Greengenes2 split suffixes are compared with the unsplit name:
+# SILVA's Pseudomonadales and Greengenes2's Pseudomonadales_A_660879 hold the same strains
+# (benchmarks/README.md, mock communities). Genus suffixes still mark distinct genera.
+SPLIT_RANKS = {"d", "k", "p", "c", "o", "f"}
+# A single database may extend the lineage where the others have stopped (low confidence), but
+# not to species: V4 rarely resolves species, so a species call needs two databases.
+SINGLE_DATABASE_MAX_RANK = "g"
 
 
 def rank_key(label: str) -> str:
@@ -51,16 +59,19 @@ def rank_key(label: str) -> str:
     if not sep:
         prefix, name = "", label
     name = GG2_TAG.sub("", name.strip())
-    if prefix in {"d", "k", "p", "c"}:
-        # Letter suffixes mark GTDB splits of one classical phylum or class; above order level
-        # they are compared with the unsplit name. Below that they name distinct genera/families.
+    if prefix in SPLIT_RANKS:
         name = GTDB_SPLIT.sub("", name)
+    if prefix == "g":
+        name = SENSU_STRICTO.sub("", name)  # SILVA: Clostridium_sensu_stricto_1 is Clostridium
     low = name.lower()
     if prefix == "p":
         low = SYNONYMS.get(low, low)
     elif prefix == "c":
         low = CLASS_SYNONYMS.get(low, low)
     return f"{prefix}__{low}"
+
+
+RANK_ORDER = ["d", "k", "p", "c", "o", "f", "g", "s"]
 
 
 def informative(label: str) -> bool:
@@ -110,23 +121,40 @@ def consensus(assignments: dict[str, tuple[str, float]], min_confidence: float,
         return "; ".join(lineage), 1, "single_database"
     prefixes = []
     keys: list[str] = []
+    outvoted = single = False
     max_depth = max(map(len, accepted.values()))
     for depth in range(max_depth):
-        # Only databases that agreed on every rank above stay in the running.
+        # Only databases that agreed on every rank above stay in the running. A database with no
+        # informative label at this rank (it stopped, below its confidence) abstains: it neither
+        # supports nor blocks the others.
         values = [(rank_key(lineage[depth]), lineage[depth]) for lineage in accepted.values()
                   if len(lineage) > depth and [rank_key(x) for x in lineage[:depth]] == keys
                   and informative(lineage[depth])]
-        if len(values) < 2:
+        if not values:
             break
-        key, count = Counter(k for k, _ in values).most_common(1)[0]
-        if count < 2:
-            break
+        counts = Counter(k for k, _ in values)
+        key, count = counts.most_common(1)[0]
+        if len(counts) > 1:
+            if count < 2:
+                break  # databases disagree and no two agree: stop at the rank above
+            outvoted = True
+        elif count == 1:
+            if key.partition("__")[0] not in RANK_ORDER[:RANK_ORDER.index(SINGLE_DATABASE_MAX_RANK) + 1]:
+                break
+            single = True
         keys.append(key)
         prefixes.append(next(label for k, label in values if k == key))  # priority order
     if prefixes:
         depth = len(prefixes)
         agreement = sum(len(v) >= depth and [rank_key(x) for x in v[:depth]] == keys for v in accepted.values())
-        status = "agreement" if agreement == len(accepted) else "partial_agreement"
+        if agreement == len(accepted):
+            status = "agreement"
+        elif outvoted:
+            status = "partial_agreement"
+        elif single:
+            status = "uncontested"  # deepest ranks from one database; the others stopped higher up
+        else:
+            status = "partial_agreement"
         return "; ".join(prefixes), agreement, status
     primary = next(iter(accepted.values()))
     return "; ".join(primary[:-1] or primary), 1, "database_conflict"
@@ -179,7 +207,10 @@ def run(inputs: list[str], output_dir: Path, min_confidence: float, primary: str
             "taxonomy_source": source,
             "method": ("lineage from the selected main database; other databases shown for comparison"
                        if source != "consensus" else
-                       "deepest lineage shared by at least two databases; single database used as is"),
+                       "deepest lineage no database contradicts: a rank is kept when two or more "
+                       "databases agree on it, or when one database names it (down to genus) and "
+                       "the others stopped at a higher rank; species needs two databases; "
+                       "single database used as is"),
         }, indent=2),
         encoding="utf-8",
     )

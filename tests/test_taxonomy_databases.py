@@ -153,6 +153,70 @@ class MainDatabaseTest(unittest.TestCase):
         self.assertEqual(rows["d"]["consensus_taxonomy"], "d__Bacteria; p__Firmicutes; c__Bacilli")
         self.assertEqual(rows["d"]["status"], "partial_agreement")
 
+    def _three(self, tmp: Path, silva: str, gtdb: str, gg2: str) -> dict:
+        for name, taxon in (("silva", silva), ("gtdb", gtdb), ("gg2", gg2)):
+            (tmp / f"{name}.tsv").write_text(
+                f"Feature ID\tTaxon\tConfidence\na\t{taxon}\t0.99\n", encoding="utf-8")
+        consensus_run([f"silva={tmp/'silva.tsv'}", f"gtdb_ssu={tmp/'gtdb.tsv'}",
+                       f"greengenes2={tmp/'gg2.tsv'}"], tmp / "out", 0.7)
+        return _rows(tmp / "out" / "consensus_taxonomy.tsv")["a"]
+
+    def test_databases_that_stop_early_do_not_block_a_deeper_call(self):
+        # Benchmark mock-20, E. coli: SILVA reaches genus, GTDB and Greengenes2 stop at domain.
+        with tempfile.TemporaryDirectory() as directory:
+            row = self._three(
+                Path(directory),
+                "d__Bacteria;p__Pseudomonadota;c__Gammaproteobacteria;o__Enterobacterales;"
+                "f__Enterobacteriaceae;g__Escherichia-Shigella;s__",
+                "d__Bacteria", "d__Bacteria")
+        self.assertTrue(row["consensus_taxonomy"].endswith("g__Escherichia-Shigella"))
+        self.assertEqual(row["status"], "uncontested")
+        self.assertEqual(row["agreement_count"], "1")
+
+    def test_single_database_does_not_extend_to_species(self):
+        with tempfile.TemporaryDirectory() as directory:
+            row = self._three(
+                Path(directory),
+                "d__Bacteria; p__Bacillota; g__Staphylococcus; s__",
+                "d__Bacteria; p__Bacillota; g__Staphylococcus; s__Staphylococcus nepalensis",
+                "d__Bacteria; p__Bacillota; g__Staphylococcus; s__")
+        self.assertEqual(row["consensus_taxonomy"], "d__Bacteria; p__Bacillota; g__Staphylococcus")
+        self.assertEqual(row["status"], "agreement")
+
+    def test_split_suffixes_above_genus_and_sensu_stricto_agree(self):
+        # Benchmark mock-20, Acinetobacter: Greengenes2 order Pseudomonadales_A_660879.
+        with tempfile.TemporaryDirectory() as directory:
+            row = self._three(
+                Path(directory),
+                "d__Bacteria;p__Pseudomonadota;c__Gammaproteobacteria;o__Pseudomonadales;"
+                "f__Moraxellaceae;g__Acinetobacter;s__",
+                "d__Bacteria",
+                "d__Bacteria; p__Pseudomonadota; c__Gammaproteobacteria; o__Pseudomonadales_A_660879; "
+                "f__Moraxellaceae; g__Acinetobacter")
+        self.assertEqual(row["consensus_taxonomy"],
+                         "d__Bacteria; p__Pseudomonadota; c__Gammaproteobacteria; o__Pseudomonadales; "
+                         "f__Moraxellaceae; g__Acinetobacter")
+        self.assertEqual(row["agreement_count"], "2")
+        with tempfile.TemporaryDirectory() as directory:
+            row = self._three(Path(directory), "d__Bacteria; f__Clostridiaceae; g__Clostridium_sensu_stricto_1",
+                              "d__Bacteria; f__Clostridiaceae; g__Clostridium", "d__Bacteria")
+        self.assertEqual(row["consensus_taxonomy"], "d__Bacteria; f__Clostridiaceae; g__Clostridium_sensu_stricto_1")
+        self.assertEqual(row["agreement_count"], "2")
+
+    def test_real_disagreement_still_stops_at_the_shared_rank(self):
+        # Benchmark mock-20, Bacteroides vulgatus: GTDB says Nonomuraea (outvoted at phylum);
+        # SILVA Bacteroides and Greengenes2 Phocaeicola_A disagree, so the call stops at family.
+        with tempfile.TemporaryDirectory() as directory:
+            row = self._three(
+                Path(directory),
+                "d__Bacteria;p__Bacteroidota;c__Bacteroidia;o__Bacteroidales;f__Bacteroidaceae;g__Bacteroides",
+                "d__Bacteria;p__Actinomycetota;c__Actinomycetes;o__Streptosporangiales;"
+                "f__Streptosporangiaceae;g__Nonomuraea",
+                "d__Bacteria; p__Bacteroidota; c__Bacteroidia; o__Bacteroidales; f__Bacteroidaceae; "
+                "g__Phocaeicola_A")
+        self.assertTrue(row["consensus_taxonomy"].endswith("f__Bacteroidaceae"))
+        self.assertEqual(row["status"], "partial_agreement")
+
     def test_empty_rank_names_do_not_count_as_agreement(self):
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)

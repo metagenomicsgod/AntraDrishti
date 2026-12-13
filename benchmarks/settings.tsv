@@ -1,0 +1,6 @@
+mock	primer_status	primer_forward	primer_reverse	dada2_trunc_f	dada2_trunc_r	deblur_trim	note
+mock-12	absent			206	123	253	2x251; reads start after the primer; truncation where median Q < 25; Deblur trim = p5 of merged length (53% of pairs merge)
+mock-20	absent			250	145	NA	2x301; R1 capped at 250 so no read-through past the ~253 bp V4 fragment; Deblur not run: 0.16% of pairs merge (staggered pairs)
+mock-21	absent			232	145	NA	2x301; truncation where median Q < 25; Deblur not run: 0.14% of pairs merge
+mock-22	present	GTGCCAGCMGCCGCGGTAA	GGACTACHVGGGTWTCTAAT	250	208	NA	2x301; primers trimmed first; lengths apply to trimmed reads (R1 cap 250; R2 median Q < 25 at raw 228 = trimmed 208); Deblur not run: 0.08% of pairs merge
+mock-23	present	GTGCCAGCMGCCGCGGTAA	GGACTACHVGGGTWTCTAAT	250	208	NA	2x301; as mock-22; Deblur not run: 0.06% of pairs merge
