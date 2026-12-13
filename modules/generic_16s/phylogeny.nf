@@ -93,6 +93,14 @@ process QIIME2_PHYLOGENY {
       --qc phylogeny/phylogeny_qc.json \\
       --taxonomy ${taxonomy} --conflicts phylogeny/taxonomy_tree_conflicts.tsv
     """
+
+    stub:
+    """
+    mkdir -p phylogeny
+    touch phylogeny/rooted_tree.qza phylogeny/phylogeny_table.qza phylogeny/asv_tree.nwk
+    echo '{}' > phylogeny/phylogeny_qc.json
+    touch phylogeny/offtarget_features.tsv phylogeny/long_branch_asvs.tsv phylogeny/taxonomy_tree_conflicts.tsv
+    """
 }
 
 process QIIME2_PHYLOGENY_VIEW {
@@ -139,6 +147,15 @@ process QIIME2_PHYLOGENY_VIEW {
       --abundance-output-dir taxonomy_abundance \\
       --metadata ${metadata} --group-column '${params.statistics_group_column}' ${group_order}
     """
+
+    stub:
+    """
+    mkdir -p itol taxonomy_abundance
+    touch phylogeny_figure.html phylogeny_tree.html taxonomy_profile.html phylogeny_genus_table.tsv itol/tree.txt
+    echo '{}' > phylogeny_view_summary.json
+    touch taxonomy_abundance/taxonomy_rank_abundance.tsv taxonomy_abundance/sample_read_totals.tsv
+    echo '{}' > taxonomy_abundance/taxonomy_abundance_summary.json
+    """
 }
 
 process QIIME2_CORE_PHYLOGENETIC_DIVERSITY {
@@ -173,6 +190,12 @@ process QIIME2_CORE_PHYLOGENETIC_DIVERSITY {
     qiime tools export --input-path core_diversity/rarefied_table.qza --output-path exported_rarefied
     biom convert -i exported_rarefied/feature-table.biom -o core_diversity/exported/rarefied_table.tsv --to-tsv
     """
+
+    stub:
+    """
+    mkdir -p core_diversity/exported
+    touch core_diversity/exported/faith_pd.tsv
+    """
 }
 
 process PHYLOGENETIC_DIVERSITY_VIEW {
@@ -206,5 +229,12 @@ process PHYLOGENETIC_DIVERSITY_VIEW {
       --min-group-size ${params.statistics_min_group_size} \\
       --output phylogenetic_diversity/phylogenetic_diversity.html \\
       --summary phylogenetic_diversity/${analysis_mode}.phylogenetic_diversity_summary.json
+    """
+
+    stub:
+    """
+    mkdir -p phylogenetic_diversity
+    touch phylogenetic_diversity/phylogenetic_diversity.html
+    echo '{}' > phylogenetic_diversity/${analysis_mode}.phylogenetic_diversity_summary.json
     """
 }

@@ -32,4 +32,11 @@ process ANCOMBC2_DIFFERENTIAL_ABUNDANCE {
       ${contrastsArg} \
       --output-dir ancombc2
     """
+
+    stub:
+    """
+    mkdir -p ancombc2
+    touch ancombc2/ancombc2_results.tsv ancombc2/ancombc2_report.html
+    echo '{}' > ancombc2/ancombc2_summary.json
+    """
 }

@@ -20,4 +20,13 @@ process FASTQC {
       fastqc: "\$(fastqc --version 2>&1 | sed 's/FastQC v//')"
     VERSIONS
     """
+
+    stub:
+    def stubReads = reads instanceof List ? reads : [reads]
+    def stubNames = stubReads.collect { it.name.replaceFirst(/\.(gz|bz2)\z/, '').replaceFirst(/\.(fastq|fq|txt|sam|bam)\z/, '') }.join(' ')
+    """
+    mkdir -p fastqc
+    for n in ${stubNames}; do touch fastqc/\${n}_fastqc.zip fastqc/\${n}_fastqc.html; done
+    echo 'stub: true' > versions_fastqc.yml
+    """
 }

@@ -17,4 +17,10 @@ process FINAL_PROVENANCE_REPORT {
       --output gut_microbiome_report.json \
       --html gut_microbiome_report.html
     """
+
+    stub:
+    """
+    echo '{}' > gut_microbiome_report.json
+    touch gut_microbiome_report.html
+    """
 }

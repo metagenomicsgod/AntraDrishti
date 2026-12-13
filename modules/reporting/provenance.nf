@@ -22,4 +22,9 @@ process RUN_PROVENANCE {
       --database-manifest ${database_manifest} \
       --output run_provenance.json
     """
+
+    stub:
+    """
+    echo '{}' > run_provenance.json
+    """
 }

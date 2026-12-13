@@ -20,6 +20,22 @@ class PipelineStructureTests(unittest.TestCase):
                     missing.append(f"{source.relative_to(ROOT)} -> {target}")
         self.assertEqual(missing, [])
 
+    def test_every_included_process_supports_the_stub_matrix(self):
+        # tests/stub_matrix/run.sh runs the whole graph with -stub-run. Processes without a
+        # stub run their real script, which is only acceptable for stdlib-Python steps.
+        real_in_stub_run = {"VALIDATE_INPUTS_PROCESS", "ROUTE_VALIDATED_MANIFEST", "EXPAND_LIBRARY_METADATA"}
+        sources = {ROOT / "main.nf", *ROOT.glob("workflows/*.nf")}
+        for source in list(sources):
+            for relative in re.findall(r"from\s+['\"]([^'\"]+)['\"]", source.read_text(encoding="utf-8")):
+                sources.add((source.parent / relative).with_suffix(".nf").resolve())
+        missing = []
+        for source in sources:
+            text = source.read_text(encoding="utf-8")
+            for match in re.finditer(r"^process (\w+) \{\s*$(.*?)^\}", text, re.M | re.S):
+                if match.group(1) not in real_in_stub_run and not re.search(r"^\s*stub:\s*$", match.group(2), re.M):
+                    missing.append(match.group(1))
+        self.assertEqual(sorted(missing), [])
+
     def test_nextflow_parameters_are_declared(self):
         config = (ROOT / "nextflow.config").read_text(encoding="utf-8")
         declared = set(re.findall(r"params\.([A-Za-z0-9_]+)\s*=", config))
@@ -325,6 +341,21 @@ class PipelineStructureTests(unittest.TestCase):
         self.assertIn("--m-metadata-column library-id", module)
         self.assertIn("amplicon_denoiser", schema["properties"])
         self.assertIn("deblur_trim_length", schema["properties"])
+
+    def test_generic_unoise3_path_is_wired_to_vsearch(self):
+        module = (ROOT / "modules/generic_16s/qiime2_denoise.nf").read_text(encoding="utf-8")
+        helper = (ROOT / "bin/gmp_unoise.py").read_text(encoding="utf-8")
+        schema = json.loads((ROOT / "nextflow_schema.json").read_text(encoding="utf-8"))
+        main = (ROOT / "main.nf").read_text(encoding="utf-8")
+        self.assertIn("'${denoiser}' == 'unoise3'", module)
+        self.assertIn("bin/gmp_unoise.py", module)
+        self.assertIn("--input-format BIOMV210Format", module)
+        for flag in ("--cluster_unoise", "--uchime3_denovo", "--usearch_global", "--fastq_maxee"):
+            self.assertIn(flag, helper)
+        self.assertIn("unoise3", schema["properties"]["amplicon_denoiser"]["enum"])
+        for key in ("unoise_maxee", "unoise_minsize", "unoise_alpha"):
+            self.assertIn(key, schema["properties"])
+        self.assertIn("['dada2', 'deblur', 'unoise3']", main)
 
     def test_final_report_waits_for_multiqc_data(self):
         main = (ROOT / "main.nf").read_text(encoding="utf-8")

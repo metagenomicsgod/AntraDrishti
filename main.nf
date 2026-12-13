@@ -75,6 +75,9 @@ workflow {
         if (!(params.taxonomy_primary in ['consensus'] + primary_classifiers.keySet())) {
             error "--taxonomy_primary must be consensus, silva, gtdb_ssu, greengenes2 or ncbi_refseq_16s"
         }
+        if (!(params.amplicon_denoiser in ['dada2', 'deblur', 'unoise3'])) {
+            error "--amplicon_denoiser must be dada2, deblur or unoise3"
+        }
         if (!(params.phylogeny_method in ['auto', 'sepp', 'denovo'])) {
             error "--phylogeny_method must be auto, sepp or denovo"
         }

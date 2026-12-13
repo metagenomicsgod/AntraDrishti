@@ -34,4 +34,10 @@ process ION_TARGET_FUNCTION_SUMMARY {
     fi
     cp target_function/target_functional_summary.json target_function.functional_summary.json
     """
+
+    stub:
+    """
+    mkdir -p target_function
+    echo '{}' > target_function.functional_summary.json
+    """
 }

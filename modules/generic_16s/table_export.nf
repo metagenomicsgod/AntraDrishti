@@ -16,4 +16,10 @@ process QIIME2_TABLE_EXPORT {
     biom convert -i feature_table/exported/feature-table.biom \
       -o feature_table/feature_table.tsv --to-tsv
     """
+
+    stub:
+    """
+    mkdir -p feature_table
+    touch feature_table/feature_table.tsv
+    """
 }

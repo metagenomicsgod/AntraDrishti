@@ -110,4 +110,10 @@ process PICRUST2_FUNCTION {
       --output picrust2/functional_profile.html
     cp picrust2.functional_summary.json picrust2/picrust2.functional_summary.json
     """
+
+    stub:
+    """
+    mkdir -p picrust2
+    echo '{}' > picrust2.functional_summary.json
+    """
 }

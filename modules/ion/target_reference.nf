@@ -22,6 +22,13 @@ process ION_TARGET_REFERENCE_VALIDATE {
       --catalogue ${projectDir}/references/ion_target_species/panel_species.tsv \
       --output-dir reference_validation
     """
+
+    stub:
+    """
+    mkdir -p reference_validation
+    echo '{}' > reference_validation/ion_target_reference_validation.json
+    touch reference_validation/ion_target_reference_issues.tsv
+    """
 }
 
 process ION_TARGET_REFERENCE_INDEX {
@@ -37,5 +44,10 @@ process ION_TARGET_REFERENCE_INDEX {
     script:
     """
     minimap2 -d target_species_reference.mmi ${reference}
+    """
+
+    stub:
+    """
+    touch target_species_reference.mmi
     """
 }
