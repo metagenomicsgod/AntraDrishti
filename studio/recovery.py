@@ -77,7 +77,7 @@ RULES = [
     },
     {
         "id": "denoiser_failure",
-        "patterns": [r"dada2.*(?:error|failed)", r"deblur.*(?:error|failed)", r"denoise-pyro.*(?:error|failed)"],
+        "patterns": [r"dada2.*(?:error|failed)", r"deblur.*(?:error|failed)", r"denoise-pyro.*(?:error|failed)", r"UNOISE3"],
         "title": "Amplicon denoising failure",
         "explanation": "Read quality, truncation, sample depth, or denoiser compatibility prevented ASV inference. Changing denoisers can change biological results.",
         "action": {"id": "scientific_parameter_review", "label": "Review denoising parameters", "permission": "approval_required", "changes_scientific_result": True},

@@ -98,11 +98,14 @@
     "qiime_trim_left_r": {"type": "integer", "default": 0},
     "amplicon_denoiser": {
       "type": "string",
-      "enum": ["dada2", "deblur"],
+      "enum": ["dada2", "deblur", "unoise3"],
       "default": "dada2",
-      "description": "Denoiser for generic 16S data; use Deblur for joined reads with non-empirical quality scores"
+      "description": "Denoiser for generic 16S data. DADA2 learns an error model from quality scores; Deblur and UNOISE3 (vsearch) do not, so use one of them for reads with binned or non-empirical quality scores (e.g. SRA Lite)"
     },
     "deblur_trim_length": {"type": "integer", "minimum": 1, "default": 400},
+    "unoise_maxee": {"type": "number", "exclusiveMinimum": 0, "default": 1.0, "description": "UNOISE3: maximum expected errors per merged read before denoising"},
+    "unoise_minsize": {"type": "integer", "minimum": 1, "default": 8, "description": "UNOISE3: minimum abundance of a unique sequence to become a variant (UNOISE3 default 8)"},
+    "unoise_alpha": {"type": "number", "exclusiveMinimum": 0, "default": 2.0, "description": "UNOISE3: alpha, how strictly less abundant neighbours are treated as errors (default 2.0)"},
     "ion_target_results": {"type": ["string", "null"]},
     "ion_target_reference": {"type": ["string", "null"], "format": "file-path"},
     "ion_target_reference_metadata": {"type": ["string", "null"], "format": "file-path"},

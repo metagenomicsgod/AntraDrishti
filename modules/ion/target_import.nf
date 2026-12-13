@@ -17,4 +17,11 @@ process ION_TARGET_IMPORT {
     python3 ${projectDir}/bin/gmp_ion_target_import.py ${inputArgs} \\
       --output-dir target_species
     """
+
+    stub:
+    """
+    mkdir -p target_species
+    touch target_species/target_species_canonical.tsv target_species/target_species_import_issues.tsv
+    echo '{}' > target_species/target_species_import_summary.json
+    """
 }

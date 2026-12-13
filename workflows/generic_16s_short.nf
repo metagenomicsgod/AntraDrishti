@@ -20,7 +20,10 @@ workflow GENERIC_16S_SHORT {
         ready: it[0].primer_status in ['already_trimmed', 'absent']
     }.set { primer_state }
     CUTADAPT_16S(primer_state.trim)
-    prepared_libraries = primer_state.ready.mix(CUTADAPT_16S.out.reads)
+    // Single-end trimming emits one bare path; downstream steps expect a list of read files.
+    trimmed_libraries = CUTADAPT_16S.out.reads
+        .map { meta, reads -> tuple(meta, reads instanceof List ? reads : [reads]) }
+    prepared_libraries = primer_state.ready.mix(trimmed_libraries)
     batch = prepared_libraries
         .map { meta, files ->
             def rows = [

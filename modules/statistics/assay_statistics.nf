@@ -20,4 +20,10 @@ process ASSAY_STATISTICS_INTERFACE {
     ${payload}
     JSON
     """
+
+    stub:
+    """
+    mkdir -p statistics
+    echo '{}' > statistics/statistics_input_manifest.json
+    """
 }

@@ -29,4 +29,12 @@ process QIIME2_16S_TAXONOMY {
       qiime2: "\$(qiime --version | head -n 1)"
     VERSIONS
     """
+
+    stub:
+    """
+    mkdir -p taxonomy
+    touch taxonomy/taxonomy.qza
+    printf 'Feature ID\tTaxon\tConfidence\n' > taxonomy/taxonomy.tsv
+    echo 'stub: true' > versions_taxonomy.yml
+    """
 }

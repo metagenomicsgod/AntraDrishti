@@ -19,4 +19,11 @@ process PANEL_SPECIES_OVERLAY {
       --catalogue ${projectDir}/references/ion_target_species/panel_species.tsv \
       --output-dir panel_overlay
     """
+
+    stub:
+    """
+    mkdir -p panel_overlay
+    touch panel_overlay/panel_species_detection.tsv
+    echo '{}' > panel_overlay/panel_detection_summary.json
+    """
 }

@@ -34,4 +34,11 @@ process STUDY_GROUP_SUMMARY {
       ${gmrepo} \
       --output-dir group_summary
     """
+
+    stub:
+    """
+    mkdir -p group_summary
+    echo '{}' > group_summary/group_summary.json
+    touch group_summary/group_summary.html group_summary/group_summary.tsv group_summary/group_summary.xlsx
+    """
 }

@@ -35,4 +35,11 @@ process ION_TARGET_MAPPING {
       --summary target_species/target_species_mapping_summary.json \
       --output target_species/target_species_report.tsv
     """
+
+    stub:
+    """
+    mkdir -p target_species
+    touch target_species/target_species_report.tsv target_species/target_species.bam target_species/target_species.idxstats.tsv
+    echo '{}' > target_species/target_species_mapping_summary.json
+    """
 }

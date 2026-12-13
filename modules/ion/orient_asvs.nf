@@ -26,4 +26,11 @@ process QIIME2_ION_ORIENT_ASVS {
       --out-dir oriented \\
       --jobs ${task.cpus}
     """
+
+    stub:
+    """
+    mkdir -p oriented
+    touch oriented/asv_table.qza oriented/rep_seqs.qza oriented/orientation_decisions.tsv
+    echo '{}' > oriented/orientation_summary.json
+    """
 }

@@ -32,4 +32,14 @@ process BAM_TO_FASTQ {
           '${prefix}' '${bam}' > normalized/conversion_metrics.txt
         """
     }
+
+    stub:
+    def stubOut = meta.layout == 'paired' \
+        ? "normalized/${meta.library_id}_R1.fastq.gz normalized/${meta.library_id}_R2.fastq.gz" \
+        : "normalized/${meta.library_id}.fastq.gz"
+    """
+    mkdir -p normalized
+    for f in ${stubOut}; do printf '@r\nACGT\n+\nIIII\n' | gzip -c > \$f; done
+    touch normalized/conversion_metrics.txt
+    """
 }

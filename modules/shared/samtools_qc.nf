@@ -20,4 +20,11 @@ process SAMTOOLS_QC {
       samtools: "\$(samtools --version | head -n 1 | awk '{print \$2}')"
     VERSIONS
     """
+
+    stub:
+    """
+    mkdir -p samtools
+    touch samtools/${meta.library_id}.quickcheck.txt samtools/${meta.library_id}.flagstat.txt samtools/${meta.library_id}.stats.txt
+    echo 'stub: true' > versions_samtools.yml
+    """
 }

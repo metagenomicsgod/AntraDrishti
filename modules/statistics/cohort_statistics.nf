@@ -41,4 +41,13 @@ process COHORT_STATISTICS {
     mv contaminants/contaminant_summary.json \
       contaminants/${analysis_mode}.contaminant_summary.json
     """
+
+    stub:
+    """
+    mkdir -p cohort_statistics contaminants
+    touch cohort_statistics/alpha_diversity.tsv cohort_statistics/bray_curtis.tsv cohort_statistics/dispersion.tsv cohort_statistics/feature_permutation_tests.tsv
+    echo '{}' > cohort_statistics/${analysis_mode}.statistics_summary.json
+    touch contaminants/contaminant_flags.tsv contaminants/analysis_feature_table.tsv
+    echo '{}' > contaminants/${analysis_mode}.contaminant_summary.json
+    """
 }

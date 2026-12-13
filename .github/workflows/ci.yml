@@ -44,3 +44,5 @@ jobs:
             --analysis_mode generic_16s \
             --silva_classifier tests/smoke/dummy_classifier.qza \
             --outdir preview_results
+      - name: Stub-run matrix of analysis modes and options
+        run: NEXTFLOW="$PWD/nextflow" bash tests/stub_matrix/run.sh "$RUNNER_TEMP/stub_matrix"

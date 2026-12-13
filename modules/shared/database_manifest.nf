@@ -18,4 +18,11 @@ process VALIDATE_DATABASE_MANIFEST {
       --manifest ${manifest} ${requirements} \
       --base-dir ${launchDir} --output-dir database_validation
     """
+
+    stub:
+    """
+    mkdir -p database_validation
+    echo '{}' > database_validation/database_manifest_validation.json
+    touch database_validation/database_manifest_issues.tsv
+    """
 }

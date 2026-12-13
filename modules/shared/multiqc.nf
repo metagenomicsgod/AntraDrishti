@@ -4,7 +4,8 @@ process MULTIQC {
     publishDir "${params.outdir}/multiqc", mode: 'copy'
 
     input:
-    path qc_files
+    // FastQC names reports after the read file, so libraries sharing a file name need separate folders.
+    path qc_files, stageAs: 'qc_inputs/input*/*'
 
     output:
     path 'multiqc_report.html', emit: report
@@ -18,5 +19,12 @@ process MULTIQC {
     "${task.process}":
       multiqc: "\$(multiqc --version | awk '{print \$NF}')"
     VERSIONS
+    """
+
+    stub:
+    """
+    mkdir -p multiqc_report_data
+    touch multiqc_report.html
+    echo 'stub: true' > versions_multiqc.yml
     """
 }

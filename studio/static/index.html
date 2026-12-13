@@ -96,7 +96,7 @@
               <label>Read type<select name="read_type"><option value="short">Short reads</option></select></label>
             </div>
             <fieldset><legend>Pipeline type</legend><div class="mode-grid">
-              <label class="mode-card"><input type="radio" name="analysis_mode" value="generic_16s" checked><span><b>Generic 16S</b><small>DADA2/Deblur, taxonomy, diversity and PICRUSt2</small></span></label>
+              <label class="mode-card"><input type="radio" name="analysis_mode" value="generic_16s" checked><span><b>Generic 16S</b><small>DADA2, Deblur or UNOISE3; taxonomy, diversity and PICRUSt2</small></span></label>
               <label class="mode-card"><input type="radio" name="analysis_mode" value="combined_16s_target_panel"><span><b>Combined 16S Community and Target Panel</b><small>Dual-pool community profiling and targeted-species detection</small></span></label>
             </div></fieldset>
           </div>
@@ -217,7 +217,7 @@ SRR33285921</textarea>
               <p class="helper">Comparisons that fit your group names are listed first, and Studio pre-ticks a group only when its name clearly is that condition (the full name or a common abbreviation, such as Control for Health, IBD or T2D; add your own in config/gmrepo_phenotype_aliases.json). You confirm or change every match. Each compared group gets its own test against the reference group. Fetched lists are saved under references/gmrepo with the date, checksum and citation, and are not shared. Cite GMrepo (Dai et al., Nucleic Acids Res 2022) when you use this.</p>
             </details>
             <div id="amplicon-options">
-              <label>Amplicon denoiser<select name="amplicon_denoiser"><option value="dada2">DADA2</option><option value="deblur">Deblur</option></select></label>
+              <label>Amplicon denoiser<select name="amplicon_denoiser"><option value="dada2">DADA2</option><option value="deblur">Deblur</option><option value="unoise3">UNOISE3 (vsearch)</option></select></label>
               <label>Primer handling<select name="primer_status"><option value="auto">Detect automatically from read ends</option><option value="absent">Primer sequences not supplied — explicitly do not trim</option><option value="already_trimmed">Primers were already trimmed</option><option value="present">Primers are present — trim using sequences below</option></select></label>
               <div class="form-grid"><label>Forward primer<input name="primer_forward" placeholder="Optional primer sequence"></label><label>Reverse primer<input name="primer_reverse" placeholder="Optional primer sequence"></label></div>
               <div class="primer-detect-row"><button type="button" id="detect-primers" class="secondary">Detect primers from read ends</button><span id="primer-detection" class="helper">Runs automatically after libraries are detected.</span></div>

@@ -25,4 +25,11 @@ process DIVERSITY_VIEW {
       --output diversity_view/diversity_profile.html \
       --summary diversity_view/${analysis_mode}.diversity_summary.json
     """
+
+    stub:
+    """
+    mkdir -p diversity_view
+    touch diversity_view/diversity_profile.html
+    echo '{}' > diversity_view/${analysis_mode}.diversity_summary.json
+    """
 }

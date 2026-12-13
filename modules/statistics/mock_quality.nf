@@ -26,4 +26,11 @@ process MOCK_COMMUNITY_QUALITY {
       --min-observed-relative-abundance ${params.mock_min_observed_relative_abundance} \
       --output-dir mock_quality
     """
+
+    stub:
+    """
+    mkdir -p mock_quality
+    echo '{}' > mock_quality/mock_quality_summary.json
+    touch mock_quality/mock_quality_by_rank.tsv mock_quality/mock_quality_taxa.tsv mock_quality/mock_quality_report.html
+    """
 }
