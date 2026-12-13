@@ -1,0 +1,2 @@
+Placeholder: core phylogenetic diversity was not run (qiime_sampling_depth = 0), so the longitudinal
+statistics use Bray-Curtis and alpha diversity from the feature table only.

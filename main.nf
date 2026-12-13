@@ -30,6 +30,8 @@ include { ANCOMBC2_DIFFERENTIAL_ABUNDANCE as ION_16S_ANCOMBC2 } from './modules/
 include { PANEL_SPECIES_OVERLAY as GENERIC_16S_PANEL_OVERLAY } from './modules/generic_16s/panel_overlay'
 include { PANEL_SPECIES_OVERLAY as ION_16S_PANEL_OVERLAY } from './modules/generic_16s/panel_overlay'
 include { STUDY_GROUP_SUMMARY } from './modules/statistics/group_summary'
+include { LONGITUDINAL_STATISTICS as GENERIC_16S_LONGITUDINAL } from './modules/statistics/longitudinal'
+include { LONGITUDINAL_STATISTICS as ION_16S_LONGITUDINAL } from './modules/statistics/longitudinal'
 
 workflow {
     if (!params.input) {
@@ -156,6 +158,8 @@ workflow {
         target_species_report_inputs = channel.empty()
         group_summary_inputs = channel.empty()
         analysis_metadata = metadata_file
+        // Longitudinal statistics read Faith PD / UniFrac only when core diversity ran.
+        no_core_diversity = file("${projectDir}/assets/longitudinal_no_core_diversity.txt", checkIfExists: true)
         sepp_reference_file = params.sepp_reference \
             ? file(params.sepp_reference, checkIfExists: true) \
             : file("${projectDir}/assets/sepp_not_selected.txt", checkIfExists: true)
@@ -252,10 +256,18 @@ workflow {
                     )
                     generic_ancombc2_summary = GENERIC_16S_ANCOMBC2.out.summary
                 }
+                GENERIC_16S_LONGITUDINAL(
+                    'generic_16s',
+                    GENERIC_16S_COHORT_STATISTICS.out.analysis_table,
+                    GENERIC_16S_SHORT.out.consensus_taxonomy,
+                    analysis_metadata,
+                    params.qiime_sampling_depth > 0 ? GENERIC_16S_CORE_DIVERSITY.out.exported : no_core_diversity
+                )
                 statistics_manifest = GENERIC_16S_STATISTICS.out.manifest
                     .mix(GENERIC_16S_COHORT_STATISTICS.out.summary)
                     .mix(GENERIC_16S_COHORT_STATISTICS.out.contaminant_summary)
                     .mix(generic_ancombc2_summary)
+                    .mix(GENERIC_16S_LONGITUDINAL.out.summary)
             }
         }
         if (analysis_mode == 'combined_16s_target_panel') {
@@ -365,7 +377,15 @@ workflow {
                     )
                     ion_ancombc2_summary = ION_16S_ANCOMBC2.out.summary
                 }
+                ION_16S_LONGITUDINAL(
+                    'ion_16s',
+                    ION_16S_COHORT_STATISTICS.out.analysis_table,
+                    ION_AMPLISEQ.out.ion_16s_consensus_taxonomy,
+                    analysis_metadata,
+                    params.qiime_sampling_depth > 0 ? ION_16S_CORE_DIVERSITY.out.exported : no_core_diversity
+                )
                 statistics_manifest = ION_STATISTICS.out.manifest
+                    .mix(ION_16S_LONGITUDINAL.out.summary)
                     .mix(ION_16S_COHORT_STATISTICS.out.summary)
                     .mix(ION_16S_COHORT_STATISTICS.out.contaminant_summary)
                     .mix(ION_TARGET_COHORT_STATISTICS.out.summary)

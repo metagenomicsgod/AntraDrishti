@@ -167,6 +167,20 @@ SRR33285921</textarea>
                 </div>
               </div>
               <div class="table-wrap"><table id="metadata-table"><thead><tr><th>Biological sample</th><th>Matched assay libraries</th><th>Comparison group</th><th>Subject</th><th>Timepoint</th><th>Control type</th><th>Notes</th></tr></thead><tbody><tr><td colspan="7" class="empty-cell">Detect sequence files first.</td></tr></tbody></table></div>
+              <div class="metadata-import-box timepoint-box">
+                <h3>Repeated samples over time</h3>
+                <p class="helper">When the same subject was sampled more than once, fill <b>Subject</b> and <b>Timepoint</b> above. The report then compares each subject with their own baseline and uses tests that do not count repeat samples as different people.</p>
+                <div class="field-grid">
+                  <label>Timepoint order (earliest first)<input name="timepoint_order" id="timepoint-order" placeholder="e.g. Before, Day 30, Day 60, After"></label>
+                  <label>Baseline timepoint<input name="timepoint_baseline" id="timepoint-baseline" placeholder="First in the order"></label>
+                </div>
+                <p class="helper">Numbered labels (Day 0, Day 30…) can be left unordered; anything else needs an order.</p>
+                <details id="timepoint-from-names"><summary>Fill timepoints from sample names</summary>
+                  <p class="helper">For names like <code>AL002-0</code>, <code>AL002-1</code>: the part after the last <code>-</code> or <code>_</code> is read as the timepoint code and the part before as the subject. Give each code a timepoint label. Nothing changes until you apply.</p>
+                  <button type="button" id="timepoint-scan" class="secondary">Read sample names</button>
+                  <div id="timepoint-preview"></div>
+                </details>
+              </div>
             </div>
             <div id="metadata-disabled" class="detected">Metadata disabled — profiling, taxonomy, diversity, phylogeny and functional prediction will still run.</div>
           </div>

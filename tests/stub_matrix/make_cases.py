@@ -87,6 +87,19 @@ def metadata(samples, groups=("Control", "Case")):
     return str(path)
 
 
+def longitudinal_metadata(samples, timepoints=("Before", "Day 30", "After")):
+    """Two subjects per group, each sampled at every timepoint (samples grouped by subject)."""
+    path = DATA / f"metadata_longitudinal_{samples[0]}_{len(samples)}.csv"
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["sample_id", "group", "subject_id", "timepoint", "control_type"])
+        for i, sample in enumerate(samples):
+            subject = i // len(timepoints)
+            writer.writerow([sample, ("Control", "Case")[subject % 2], f"SUBJ{subject + 1}",
+                             timepoints[i % len(timepoints)], "sample"])
+    return str(path)
+
+
 def paired(sample, folder="illumina", primer="already_trimmed", stem=None):
     stem = stem or sample
     return row(sample, f"{sample}_16S", r1=fastq(f"{folder}/{stem}_R1.fastq.gz"),
@@ -140,6 +153,10 @@ cases = {
         [paired("G01"), paired("G02"), single("G03"), single("G04")],
         {"analysis_mode": "generic_16s", "amplicon_denoiser": "unoise3", "unoise_minsize": 4,
          "metadata": metadata(GEN[:4])}),
+    "g12_longitudinal_timepoints_core_diversity": (
+        [paired(s) for s in GEN],
+        {"analysis_mode": "generic_16s", "metadata": longitudinal_metadata(GEN),
+         "timepoint_order": "Before,Day 30,After", "timepoint_baseline": "Before", "qiime_sampling_depth": 500}),
     "g10_validate_only": (
         [paired(s) for s in GEN[:2]], {"validate_only": True}),
     "c01_vendor_results_silva_nometa": (

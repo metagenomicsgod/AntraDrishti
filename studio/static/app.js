@@ -592,8 +592,55 @@ function formPayload() {
     memory_medium: value('memory_medium'), memory_high: value('memory_high'),
     picrust2_max_features: Number(value('picrust2_max_features') || 2000),
     statistics_permutations: Number(value('statistics_permutations') || 999), qiime_sampling_depth: Number(value('qiime_sampling_depth') || 0),statistics_group_column: value('statistics_group_column') || 'group',
+    timepoint_order: metadataEnabled ? value('timepoint_order') : '', timepoint_baseline: metadataEnabled ? value('timepoint_baseline') : '',
     diversity_alpha_view: value('diversity_alpha_view') || 'box', diversity_beta_view: value('diversity_beta_view') || 'pcoa'
   };
+}
+
+// Split "AL002-0" / "S12_T3" into subject and timepoint code at the last - or _.
+function splitSampleName(sample) {
+  const match = String(sample).match(/^(.+)[-_]([^-_]+)$/);
+  return match ? { subject: match[1], code: match[2] } : null;
+}
+
+function scanTimepointNames() {
+  const box = $('#timepoint-preview');
+  const rows = $$('#metadata-table tbody tr[data-sample]');
+  const parsed = rows.map(row => ({ row, parts: splitSampleName(row.dataset.sample) }));
+  const usable = parsed.filter(item => item.parts);
+  if (!rows.length) { box.innerHTML = '<p class="helper">Detect sequence files first.</p>'; return; }
+  if (usable.length < rows.length) {
+    const bad = parsed.filter(item => !item.parts).slice(0, 5).map(item => item.row.dataset.sample);
+    box.innerHTML = `<p class="helper">${rows.length - usable.length} sample name(s) have no <code>-</code> or <code>_</code> part to read (${escapeHtml(bad.join(', '))}). Fill those timepoints by hand.</p>`;
+    if (!usable.length) return;
+  } else {
+    box.innerHTML = '';
+  }
+  const counts = {};
+  const subjects = {};
+  usable.forEach(({ parts }) => {
+    counts[parts.code] = (counts[parts.code] || 0) + 1;
+    (subjects[parts.subject] = subjects[parts.subject] || new Set()).add(parts.code);
+  });
+  const codes = Object.keys(counts).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const repeated = Object.values(subjects).filter(set => set.size > 1).length;
+  box.innerHTML += `<p class="helper">${Object.keys(subjects).length} subjects, ${repeated} with more than one code. Codes are listed in sorting order; set the labels and keep them in time order.</p>
+    <table class="timepoint-map"><thead><tr><th>Code</th><th>Samples</th><th>Timepoint label</th></tr></thead><tbody>${codes.map(code => `<tr><td><code>${escapeHtml(code)}</code></td><td>${counts[code]}</td><td><input data-code="${escapeHtml(code)}" value="${escapeHtml(code)}"></td></tr>`).join('')}</tbody></table>
+    <label class="switch"><input type="checkbox" id="timepoint-set-subject" checked><span></span>Also set Subject to the part before the code (only where Subject is still the sample name)</label>
+    <button type="button" id="timepoint-apply" class="secondary">Apply to the table</button>`;
+  $('#timepoint-apply').addEventListener('click', () => {
+    const labels = {};
+    $$('#timepoint-preview input[data-code]').forEach(input => { labels[input.dataset.code] = input.value.trim(); });
+    const setSubject = $('#timepoint-set-subject').checked;
+    usable.forEach(({ row, parts }) => {
+      if (labels[parts.code]) $('[data-field="timepoint"]', row).value = labels[parts.code];
+      const subject = $('[data-field="subject_id"]', row);
+      if (setSubject && (!subject.value.trim() || subject.value.trim() === row.dataset.sample)) subject.value = parts.subject;
+    });
+    const order = codes.map(code => labels[code]).filter((label, index, all) => label && all.indexOf(label) === index);
+    if (!$('#timepoint-order').value.trim()) $('#timepoint-order').value = order.join(', ');
+    box.insertAdjacentHTML('beforeend', `<p class="helper">Applied to ${usable.length} samples. Check the Timepoint order above.</p>`);
+  });
 }
 
 function renderMetadata(samples) {
@@ -1487,6 +1534,7 @@ async function init() {
   $('#mock-file-picker').addEventListener('change', uploadMockTable);
   $('#metadata-file-picker').addEventListener('change', event => importMetadataFile(event.target.files[0]));
   $('#import-pasted-metadata').addEventListener('click', importPastedMetadata);
+  $('#timepoint-scan').addEventListener('click', scanTimepointNames);
   $('#group-column-select').addEventListener('change', changeGroupColumn);
   $('#upload-selected').addEventListener('click', uploadSelectedFiles);
   $('#cancel-upload').addEventListener('click', cancelUpload);
