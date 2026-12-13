@@ -39,6 +39,18 @@ RULES = [
         "action": {"id": "manual_environment_repair", "label": "Review environment repair instructions", "permission": "manual", "changes_scientific_result": False},
     },
     {
+        "id": "no_quality_scores_for_dada2",
+        "patterns": [r"distinct quality score", r"error rates could not be estimated", r"error matrix is null"],
+        "title": "Reads have no real quality scores, so DADA2 cannot run",
+        "explanation": (
+            "The FASTQ files carry a flat placeholder quality (for example SRA 'Lite' downloads: Q30 for every base). "
+            "DADA2 learns its error model from per-base quality scores and cannot fit one. Choose Deblur, which uses a "
+            "fixed error model, or download the reads with their original quality scores (for example from ENA). "
+            "Switching denoisers can change ASV-level results."
+        ),
+        "action": {"id": "scientific_parameter_review", "label": "Review denoising parameters", "permission": "approval_required", "changes_scientific_result": True},
+    },
+    {
         "id": "input_validation",
         "patterns": [r"validate_inputs.*failed", r"input validation.*(?:fail|error)", r"validation_summary.*fail", r"errors\"\s*:\s*[1-9]"],
         "title": "Input or metadata validation failure",

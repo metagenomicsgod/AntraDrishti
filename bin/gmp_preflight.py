@@ -30,6 +30,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gmp_bam_reader import is_bam, sample_bam_sequences  # noqa: E402
+from gmp_input import FLAT_QUALITY_MAX_VALUES, quality_values  # noqa: E402
 
 DEFAULT_READS = 300
 SKIP_READS = 2000          # skip run-start reads, which are often lower quality
@@ -208,6 +209,13 @@ def assess(libraries: list[dict], fractions: dict[str, dict[str, float]] | None)
         elif item.get("total_reads") is not None and item["total_reads"] < LOW_DEPTH_READS:
             status = "FAIL" if status == "FAIL" else "WARN"
             notes.append(f"only {item['total_reads']} reads in the file")
+        scores = item.get("quality_values") or []
+        if 0 < len(scores) <= FLAT_QUALITY_MAX_VALUES:
+            status = "FAIL" if status == "FAIL" else "WARN"
+            notes.append(
+                f"only {len(scores)} distinct quality score(s) ({', '.join(f'Q{v}' for v in scores)}), as in SRA 'Lite' "
+                "downloads: DADA2 cannot learn error rates from this file, so choose Deblur or download the reads "
+                "with their original quality scores")
         reference = role_median.get(item["role"], 0)
         if reference and item["median_length"] and item["median_length"] < reference * SHORT_LENGTH_RATIO:
             status = "FAIL" if status == "FAIL" else "WARN"
@@ -285,6 +293,11 @@ def run(entries: list[dict], classifier: Path | None, reads: int, jobs: int, out
             })
             if sample["reads"]:
                 reads_by_library[entry["library_id"]] = sample["reads"]
+            if not is_bam(path):
+                with open_text(path) as handle:
+                    is_fastq = handle.read(1) == "@"
+                if is_fastq:
+                    record["quality_values"] = quality_values(path)
         except (OSError, ValueError, EOFError) as exc:
             record.update({"sampled_reads": 0, "median_length": 0.0, "total_reads": None, "error": str(exc)})
         libraries.append(record)

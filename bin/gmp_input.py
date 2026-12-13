@@ -101,6 +101,67 @@ def check_fastq(path: Path, records: int = 1000) -> tuple[bool, str]:
         return False, f"cannot read FASTQ/gzip: {exc}"
 
 
+# DADA2 learns its error model from how errors vary with the quality score. Files that carry
+# only a flat placeholder (for example SRA "Lite" downloads: Q30 for every base, Q3 for
+# rejected ones) give it nothing to fit, and learnErrors stops with "Error matrix is NULL".
+# Coarse binning (Illumina NovaSeq: 4 values) still runs but fits the model less well.
+FLAT_QUALITY_MAX_VALUES = 3
+BINNED_QUALITY_MAX_VALUES = 7
+
+
+def quality_values(path: Path, records: int = 1000) -> list[int]:
+    """Distinct Phred+33 quality scores in the first records of a FASTQ."""
+    seen: set[str] = set()
+    try:
+        with path.open("rb") as raw:
+            opener = gzip.open if raw.read(2) == b"\x1f\x8b" else open
+        with opener(path, "rt", encoding="utf-8", errors="replace") as handle:
+            for index, line in enumerate(handle):
+                if index >= records * 4:
+                    break
+                if index % 4 == 3:
+                    seen.update(line.rstrip("\r\n"))
+    except (OSError, EOFError):
+        return []
+    return sorted(ord(char) - 33 for char in seen)
+
+
+def quality_issues(manifest: list[dict], denoiser: str) -> list[dict]:
+    """Stop DADA2 runs on FASTQs without per-base quality scores; warn on coarse binning."""
+    if denoiser != "dada2":
+        return []
+    flat, binned, values_seen = [], [], set()
+    for row in manifest:
+        if row.get("analysis_mode") != "generic_16s":
+            continue
+        for info in row.get("files", []):
+            values = info.get("quality_values")
+            if not values:
+                continue
+            name = Path(info.get("source_path") or info.get("path", "")).name
+            if len(values) <= FLAT_QUALITY_MAX_VALUES:
+                flat.append(name)
+                values_seen.update(values)
+            elif len(values) <= BINNED_QUALITY_MAX_VALUES:
+                binned.append(name)
+    issues = []
+    if flat:
+        examples = ", ".join(flat[:3]) + (f" and {len(flat) - 3} more" if len(flat) > 3 else "")
+        scores = ", ".join(f"Q{value}" for value in sorted(values_seen))
+        issues.append({"level": "ERROR", "row": 0, "field": "quality_scores", "message": (
+            f"{len(flat)} FASTQ file(s) carry only {len(values_seen)} distinct quality score(s) ({scores}): {examples}. "
+            "DADA2 learns its error model from real per-base quality scores and cannot run on these "
+            "(SRA 'Lite' downloads replace them with a flat Q30). Choose Deblur (--amplicon_denoiser deblur), "
+            "or download the reads with their original quality scores, for example as FASTQ from ENA.")})
+    if binned:
+        examples = ", ".join(binned[:3]) + (f" and {len(binned) - 3} more" if len(binned) > 3 else "")
+        issues.append({"level": "WARNING", "row": 0, "field": "quality_scores", "message": (
+            f"{len(binned)} FASTQ file(s) use binned quality scores (at most {BINNED_QUALITY_MAX_VALUES} distinct "
+            f"values): {examples}. DADA2 will run but its error model fits binned scores less well; "
+            "compare with Deblur if the results matter.")})
+    return issues
+
+
 def check_bam(path: Path) -> tuple[bool, str]:
     try:
         with path.open("rb") as raw:
@@ -199,6 +260,8 @@ def validate_samplesheet(path: Path, base_dir: Path | None = None) -> tuple[list
                     info.update({"fastq_valid": valid, "fastq_message": message})
                     if not valid:
                         problem("input", f"{raw}: {message}")
+                    else:
+                        info["quality_values"] = quality_values(input_path)
                 elif input_path.suffix.lower() == ".bam":
                     valid, message = check_bam(input_path)
                     info.update({"bam_valid": valid, "bam_message": message})
@@ -353,6 +416,7 @@ def command_validate(args: argparse.Namespace) -> int:
             if row["read_type"] != args.read_type:
                 errors.append({"level": "ERROR", "row": row_number, "field": "read_type",
                                "message": f"samplesheet value {row['read_type']} does not match requested {args.read_type}"})
+    errors.extend(quality_issues(manifest, args.denoiser or ""))
     sample_ids = {row["sample_id"] for row in manifest}
     metadata_rows = []
     if args.metadata:
@@ -390,6 +454,8 @@ def parser() -> argparse.ArgumentParser:
     validate.add_argument("--output-dir", required=True)
     validate.add_argument("--analysis-mode", choices=sorted(ACCEPTED_MODES))
     validate.add_argument("--read-type", choices=sorted(READ_TYPES))
+    validate.add_argument("--denoiser", choices=("dada2", "deblur", "unoise3"),
+                          help="planned 16S denoiser; DADA2 is refused for FASTQs without real quality scores")
     return root
 
 
