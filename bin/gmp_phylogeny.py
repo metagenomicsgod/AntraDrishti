@@ -26,6 +26,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gmp_diversity_view import read_groups, read_table  # noqa: E402
 
 OFFTARGET_CLASSES = ("mitochondria", "chloroplast", "eukaryota", "unassigned")
+# Above this share of phylum-unassigned reads the taxonomy step has most likely failed (gut stool 16S
+# normally classifies >95% of reads to phylum), so the tree is not marked valid for publication.
+UNASSIGNED_MAX_SHARE = 0.2
 NOT_A_GENUS = ("uncultured", "unidentified", "unknown", "metagenome", "unclassified", "incertae")
 SEPP_REFERENCES = {
     "sepp-refs-silva-128.qza": "SILVA 128 SEPP reference (QIIME 2 data resources)",
@@ -359,6 +362,10 @@ def summarise(tree: Path, full_table: Path, tree_table: Path, offtarget_ids: Pat
         reasons.append("Fewer than three ASVs are in the tree.")
     if placed_reads / input_reads < 0.8:
         warnings.append(f"Only {placed_reads / input_reads:.0%} of on-target reads are in the tree.")
+    if off_reads.get("unassigned", 0.0) / total_reads > UNASSIGNED_MAX_SHARE:
+        reasons.append(f"{off_reads['unassigned'] / total_reads:.0%} of reads have no phylum in the taxonomy and were "
+                       "left out of the tree, so tree-based diversity (UniFrac, Faith's PD) misses them. Check the "
+                       "taxonomy step (classifier, database, primers) before using these results.")
     if sum(off_reads.values()) / total_reads > 0.1:
         warnings.append(f"{sum(off_reads.values()) / total_reads:.0%} of reads are off-target "
                         "(mitochondria, chloroplast, eukaryote or phylum-unassigned).")

@@ -113,8 +113,55 @@ class MainDatabaseTest(unittest.TestCase):
             header = (tmp / "out" / "consensus_taxonomy.tsv").read_text().splitlines()[0].split("\t")
             rows = _rows(tmp / "out" / "consensus_taxonomy.tsv")
         self.assertLess(header.index("silva_taxonomy"), header.index("gtdb_ssu_taxonomy"))
-        self.assertEqual(rows["a"]["consensus_taxonomy"], "d__Bacteria")  # names disagree below domain
+        # Firmicutes (SILVA) and Bacillota_A (GTDB) are the same phylum; the genera Blautia and
+        # Blautia_A are not treated as the same, so the consensus stops at phylum, in SILVA's name.
+        self.assertEqual(rows["a"]["consensus_taxonomy"], "d__Bacteria; p__Firmicutes")
         self.assertEqual(rows["a"]["taxonomy_source"], "consensus")
+
+    def test_renamed_phyla_and_greengenes2_tags_agree(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            (tmp / "silva.tsv").write_text(
+                "Feature ID\tTaxon\tConfidence\n"
+                "a\td__Bacteria; p__Firmicutes; c__Clostridia; o__Lachnospirales; f__Lachnospiraceae; g__Roseburia\t0.99\n"
+                "b\td__Bacteria; p__Proteobacteria; c__Gammaproteobacteria\t0.99\n"
+                "c\td__Bacteria; p__Actinobacteriota; c__Actinobacteria\t0.99\n"
+                "d\td__Bacteria; p__Firmicutes; c__Bacilli\t0.99\n", encoding="utf-8")
+            (tmp / "gtdb.tsv").write_text(
+                "Feature ID\tTaxon\tConfidence\n"
+                "a\td__Bacteria; p__Bacillota_A; c__Clostridia; o__Lachnospirales; f__Lachnospiraceae; g__Roseburia\t0.99\n"
+                "b\td__Bacteria; p__Pseudomonadota; c__Gammaproteobacteria\t0.99\n"
+                "c\td__Bacteria; p__Actinomycetota; c__Actinomycetia\t0.99\n"
+                "d\td__Bacteria; p__Bacteroidota; c__Bacteroidia\t0.99\n", encoding="utf-8")
+            (tmp / "gg2.tsv").write_text(
+                "Feature ID\tTaxon\tConfidence\n"
+                "a\td__Bacteria; p__Bacillota_A_368345; c__Clostridia_258483; o__Lachnospirales; "
+                "f__Lachnospiraceae; g__Roseburia\t0.99\n"
+                "b\td__Bacteria; p__Pseudomonadota; c__Gammaproteobacteria\t0.99\n"
+                "c\td__Bacteria; p__Actinomycetota; c__Actinomycetia\t0.99\n"
+                "d\td__Bacteria; p__Bacillota_I; c__Bacilli_A\t0.99\n", encoding="utf-8")
+            consensus_run([f"silva={tmp/'silva.tsv'}", f"gtdb_ssu={tmp/'gtdb.tsv'}",
+                           f"greengenes2={tmp/'gg2.tsv'}"], tmp / "out", 0.7)
+            rows = _rows(tmp / "out" / "consensus_taxonomy.tsv")
+        self.assertEqual(rows["a"]["consensus_taxonomy"],
+                         "d__Bacteria; p__Firmicutes; c__Clostridia; o__Lachnospirales; f__Lachnospiraceae; g__Roseburia")
+        self.assertEqual(rows["a"]["status"], "agreement")
+        self.assertEqual(rows["a"]["agreement_count"], "3")
+        self.assertEqual(rows["b"]["consensus_taxonomy"], "d__Bacteria; p__Proteobacteria; c__Gammaproteobacteria")
+        self.assertEqual(rows["c"]["consensus_taxonomy"], "d__Bacteria; p__Actinobacteriota; c__Actinobacteria")
+        # GTDB disagrees at phylum; SILVA and Greengenes2 agree on Firmicutes/Bacilli and decide it.
+        self.assertEqual(rows["d"]["consensus_taxonomy"], "d__Bacteria; p__Firmicutes; c__Bacilli")
+        self.assertEqual(rows["d"]["status"], "partial_agreement")
+
+    def test_empty_rank_names_do_not_count_as_agreement(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            for name in ("silva", "gtdb"):
+                (tmp / f"{name}.tsv").write_text(
+                    "Feature ID\tTaxon\tConfidence\na\td__Bacteria; p__Bacteroidota; g__\t0.99\n", encoding="utf-8")
+            consensus_run([f"silva={tmp/'silva.tsv'}", f"gtdb_ssu={tmp/'gtdb.tsv'}"], tmp / "out", 0.7)
+            rows = _rows(tmp / "out" / "consensus_taxonomy.tsv")
+        self.assertEqual(rows["a"]["consensus_taxonomy"], "d__Bacteria; p__Bacteroidota")
 
     def test_unknown_primary_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
