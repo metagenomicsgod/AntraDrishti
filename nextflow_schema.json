@@ -119,6 +119,8 @@
     "statistics_seed": {"type": "integer", "default": 17},
     "statistics_min_group_size": {"type": "integer", "minimum": 2, "default": 3},
     "statistics_group_order": {"type": "string", "default": "", "description": "Comma-separated display order of study groups; empty keeps metadata order"},
+    "timepoint_order": {"type": "string", "default": "", "description": "Comma-separated order of metadata timepoint values, earliest first; empty orders numbered labels by their numbers"},
+    "timepoint_baseline": {"type": "string", "default": "", "description": "Timepoint each subject is compared with; empty uses the first timepoint"},
     "group_summary_min_16s_reads": {"type": "integer", "minimum": 0, "default": 1000},
     "group_summary_min_target_reads": {"type": "integer", "minimum": 0, "default": 1000},
     "gmrepo_markers": {"type": ["string", "null"], "format": "file-path", "description": "GMrepo comparison snapshot TSV from bin/gmp_gmrepo.py fetch"},

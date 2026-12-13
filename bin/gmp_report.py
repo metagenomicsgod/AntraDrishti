@@ -153,7 +153,7 @@ SUMMARY_PATTERNS = (
     "panel_detection_summary*.json",
     "target_species_mapping_summary*.json", "ion_target_reference_validation*.json",
     "taxonomy_abundance_summary*.json", "orientation_summary*.json",
-    "group_summary*.json",
+    "group_summary*.json", "*longitudinal_summary*.json",
 )
 
 
@@ -856,6 +856,53 @@ def _phylo_diversity_links(mode: str, items: list[dict]) -> list[tuple[str, str,
     ]
 
 
+def _longitudinal_items(report: dict) -> list[dict]:
+    items = _lookup(report, "longitudinal_summary")
+    for item in items:
+        name = Path(item["file"]).name
+        item["view"] = name.split(".longitudinal_summary")[0] if ".longitudinal_summary" in name else "generic_16s"
+    return items
+
+
+def _longitudinal_note(items: list[dict]) -> str:
+    """One line for the Diversity view: point to the subject-aware tests, or say why they did not run."""
+    available = [item for item in items if item["data"].get("status") == "AVAILABLE"]
+    if available:
+        return ('<div class="evidence-note"><strong>Samples repeat within subjects</strong><span>The group tests '
+                'above treat every sample as an independent person. Tests that account for repeat samples, and each '
+                'subject\'s change from baseline, are in the Over time view.</span></div>')
+    reasons = [str(item["data"].get("reason") or "") for item in items]
+    reasons = [r for r in reasons if r and not r.startswith("no sample has both")]
+    if reasons:
+        return (f'<div class="evidence-note"><strong>Change over time not analysed</strong><span>'
+                f'{_esc(reasons[0][0].upper() + reasons[0][1:])}.</span></div>')
+    return ""
+
+
+def _longitudinal_panel(items: list[dict]) -> str:
+    sections = []
+    for item in items:
+        data = item["data"]
+        if data.get("status") != "AVAILABLE":
+            continue
+        src = f"statistics/{item['view']}/longitudinal/longitudinal.html"
+        per_group = ", ".join(f"{g} {n}" for g, n in (data.get("subjects_per_group") or {}).items())
+        rows = "".join(
+            f"<tr><td>{_esc(str(r.get('distance', '')).replace('_', ' '))}</td><td>{_esc(r.get('test'))}</td>"
+            f"<td>{_esc(r.get('group'))}</td><td>{_esc(r.get('timepoint'))}</td><td>{_fmt(r.get('subjects'))}</td>"
+            f"<td>{_fmt(r.get('r2'))}</td><td>{_fmt(r.get('p_value'))}</td><td>{_fmt(r.get('q_value'))}</td></tr>"
+            for r in data.get("permanova") or [] if r.get("timepoint") == "all")
+        warnings = "".join(f"<li>{_esc(w)}</li>" for w in data.get("warnings") or [])
+        sections.append(f'''<section aria-labelledby="longitudinal-{_esc(item['view'])}"><div class="section-heading"><div><span class="section-kicker">{_esc(str(item['view']).replace('_', ' '))} &middot; each subject against their own {_esc(data.get('baseline'))}</span><h2 id="longitudinal-{_esc(item['view'])}">Change over time</h2></div></div>
+<div class="mini-grid">{_metric("Subjects", data.get("subjects"), per_group)}{_metric("Timepoints", len(data.get("timepoints") or []), " → ".join(map(str, data.get("timepoints") or [])))}{_metric("Missing subject-timepoints", len(data.get("missing_subject_timepoints") or []))}{_metric("Paired tests q < 0.05", data.get("paired_tests_q_below_0_05"), f"of {data.get('paired_tests')}")}</div>
+{f'<ul class="note">{warnings}</ul>' if warnings else ''}
+<div class="table-wrap"><table><thead><tr><th>Distance</th><th>Effect</th><th>Group</th><th>Timepoints</th><th>Subjects</th><th>R²</th><th>p</th><th>q</th></tr></thead><tbody>{rows}</tbody></table></div>
+<p class="note">Timepoint effects permute labels only within each subject; group effects permute whole subjects. Associations, not causes; small groups give little power.</p>
+<iframe class="diversity-view" title="Change over time" src="{src}" loading="lazy"></iframe>
+<p><a class="text-link" href="{src}">Open change over time in a full page &rarr;</a></p></section>''')
+    return "".join(sections)
+
+
 def _phylo_diversity_html(view: str, items: list[dict]) -> str:
     """Faith PD / UniFrac block for the Diversity view, or a note on how to switch it on."""
     if not items:
@@ -1037,6 +1084,8 @@ def render_html(report: dict) -> str:
     ancombc2_items = _lookup(report, "ancombc2_summary")
     target_mapping_items = _lookup(report, "target_species_mapping_summary")
     target_reference_items = _lookup(report, "ion_target_reference_validation")
+    longitudinal_items = _longitudinal_items(report)
+    longitudinal_html = _longitudinal_panel(longitudinal_items)
     params = provenance.get("parameters", {})
     mode = canonical_analysis_mode(params.get("analysis_mode", "unknown"))
     warnings = _warnings(report)
@@ -1292,6 +1341,8 @@ def render_html(report: dict) -> str:
         nav_items.append(("targets", "Target Species"))
         nav_items.append(("paired", "Paired evidence"))
     nav_items.append(("diversity", "Diversity"))
+    if longitudinal_html:
+        nav_items.append(("longitudinal", "Over time"))
     if ancom_result_items:
         nav_items.append(("differential", "Differential abundance"))
     if functional_tables or mode == COMBINED_PANEL_MODE:
@@ -1464,8 +1515,9 @@ details{{background:white;border:1px solid var(--line);border-radius:13px;paddin
     <section class="suite-panel" id="view-taxonomy" data-panel="taxonomy" aria-labelledby="taxonomy-title"><div class="view-heading"><span class="section-kicker">Organism identification</span><h2 id="taxonomy-title">Taxonomic profile</h2><p>Explore organism abundance and lineage from domain through species, with assay-appropriate evidence.</p></div>{taxonomy_body}{_group_block(study_groups, "sixteen_s", "16S community by study group")}</section>
     {target_panel}
     {paired_panel}
-<section class="suite-panel" id="view-diversity" data-panel="diversity" aria-labelledby="diversity-title"><div class="view-heading"><span class="section-kicker">Within- and between-sample ecology</span><h2 id="diversity-title">Alpha and beta diversity</h2><p>Richness, evenness and community separation are shown only at the statistical strength supported by the metadata and cohort size.</p></div>{diversity_gate}{diversity_visual}{''.join(stats_sections)}
+<section class="suite-panel" id="view-diversity" data-panel="diversity" aria-labelledby="diversity-title"><div class="view-heading"><span class="section-kicker">Within- and between-sample ecology</span><h2 id="diversity-title">Alpha and beta diversity</h2><p>Richness, evenness and community separation are shown only at the statistical strength supported by the metadata and cohort size.</p></div>{diversity_gate}{diversity_visual}{''.join(stats_sections)}{_longitudinal_note(longitudinal_items)}
 <p class="note">Available interactive views include Observed features, Shannon, Simpson and Pielou as box+jitter, raincloud or point plots; Bray-Curtis and Jaccard as PCoA, within-group distance boxplots or clustered sample-distance heatmaps. Tree-aware Faith PD and UniFrac are reported only when a valid phylogenetic core-diversity result exists. Inferential labels require valid groups, adequate replication, dispersion review and multiple-testing control.</p></section>
+{f'<section class="suite-panel" id="view-longitudinal" data-panel="longitudinal" aria-labelledby="longitudinal-title"><div class="view-heading"><span class="section-kicker">Repeated samples</span><h2 id="longitudinal-title">Change over time</h2><p>Each subject is followed across timepoints and compared with their own baseline.</p></div>{longitudinal_html}</section>' if longitudinal_html else ''}
 {differential_panel}
 
     {functional_panel}

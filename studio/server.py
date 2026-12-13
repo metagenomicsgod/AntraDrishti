@@ -1516,6 +1516,7 @@ def create_params(payload: dict[str, Any], run_dir: Path) -> dict[str, Any]:
         "primer_forward", "primer_reverse", "amplicon_denoiser", "ion_target_strategy", "ion_target_results",
         "ion_target_reference", "ion_target_reference_metadata", "ion_target_function_database",
         "statistics_group_column", "gmrepo_markers", "gmrepo_group1", "gmrepo_group2",
+        "timepoint_order", "timepoint_baseline",
         "diversity_alpha_view", "diversity_beta_view",
         "mock_expected_composition", "ancombc2_reference_level", "ancombc2_contrasts",
     ]
