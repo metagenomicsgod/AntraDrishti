@@ -123,6 +123,23 @@ class SummariseAndFigureTest(unittest.TestCase):
             qc2, *_ = self.run_pipeline(Path(tmp), "denovo", False)
             self.assertTrue(qc2["valid_for_publication"])
 
+    def test_large_phylum_unassigned_share_blocks_publication(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            qc, *_ = self.run_pipeline(folder, "denovo", False)
+            self.assertTrue(qc["valid_for_publication"])  # 10 of 218 reads unassigned
+            # Same run where most of the gut reads lost their phylum (as when databases disagree on names).
+            tax = folder / "taxonomy.tsv"
+            tax.write_text(tax.read_text().replace("p__Bacteroidota; c__Bacteroidia; o__Bacteroidales; "
+                                                   "f__Bacteroidaceae; g__Bacteroides", "").replace("Bacteria; \n", "Bacteria\n"))
+            ids, osum = folder / "ids.tsv", folder / "off.json"
+            phylo.offtarget(tax, ids, osum)
+            tree = folder / "tree.nwk"
+            qc = phylo.summarise(tree, folder / "table.tsv", folder / "tree_table.tsv", ids, osum, "denovo", None,
+                                 False, folder / "asv.nwk", folder / "long.tsv", folder / "qc.json")
+            self.assertFalse(qc["valid_for_publication"])
+            self.assertIn("no phylum", qc["reasons"][0])
+
     def test_figure_with_groups_and_itol(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)

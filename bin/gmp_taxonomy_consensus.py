@@ -6,12 +6,67 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
 
 def ranks(value: str) -> list[str]:
     return [part.strip() for part in value.split(";") if part.strip()]
+
+
+# The databases name the same higher taxa differently: SILVA 138 keeps older phylum names
+# (Firmicutes, Proteobacteria), GTDB uses the 2021 names (Bacillota, Pseudomonadota) and splits
+# some phyla with letter suffixes (Bacillota_A), and Greengenes2 adds numeric tags
+# (Bacillota_A_368345). Agreement is judged on a normalised key so these count as one taxon;
+# the label written out is the original one from the highest-priority agreeing database.
+SYNONYMS = {
+    "bacillota": "firmicutes",
+    "pseudomonadota": "proteobacteria",
+    "actinomycetota": "actinobacteriota", "actinobacteria": "actinobacteriota",
+    "bacteroidetes": "bacteroidota",
+    "verrucomicrobia": "verrucomicrobiota",
+    "fusobacteria": "fusobacteriota",
+    "spirochaetes": "spirochaetota",
+    "synergistetes": "synergistota",
+    "cyanobacteriota": "cyanobacteria",
+    "campylobacterota": "campilobacterota",
+    "mycoplasmatota": "tenericutes",
+    "lentisphaerae": "lentisphaerota",
+    "planctomycetes": "planctomycetota",
+    "chloroflexota": "chloroflexi",
+    "elusimicrobia": "elusimicrobiota",
+    "methanobacteriota": "euryarchaeota",
+    "thermodesulfobacteriota": "desulfobacterota",
+}
+# Class names that differ between databases for the same group.
+CLASS_SYNONYMS = {"actinomycetia": "actinobacteria"}
+GG2_TAG = re.compile(r"_\d{4,}$")
+GTDB_SPLIT = re.compile(r"_[A-Z]{1,2}$")
+
+
+def rank_key(label: str) -> str:
+    """Comparison key for one rank label such as 'p__Bacillota_A_368345'."""
+    prefix, sep, name = label.partition("__")
+    if not sep:
+        prefix, name = "", label
+    name = GG2_TAG.sub("", name.strip())
+    if prefix in {"d", "k", "p", "c"}:
+        # Letter suffixes mark GTDB splits of one classical phylum or class; above order level
+        # they are compared with the unsplit name. Below that they name distinct genera/families.
+        name = GTDB_SPLIT.sub("", name)
+    low = name.lower()
+    if prefix == "p":
+        low = SYNONYMS.get(low, low)
+    elif prefix == "c":
+        low = CLASS_SYNONYMS.get(low, low)
+    return f"{prefix}__{low}"
+
+
+def informative(label: str) -> bool:
+    _, sep, name = label.partition("__")
+    name = (name if sep else label).strip().lower()
+    return bool(name) and name not in {"unassigned", "unclassified", "uncultured", "unknown"}
 
 
 def load_table(path: Path) -> dict[str, tuple[str, float]]:
@@ -54,19 +109,24 @@ def consensus(assignments: dict[str, tuple[str, float]], min_confidence: float,
         lineage = next(iter(accepted.values()))
         return "; ".join(lineage), 1, "single_database"
     prefixes = []
+    keys: list[str] = []
     max_depth = max(map(len, accepted.values()))
     for depth in range(max_depth):
-        values = [lineage[depth] for lineage in accepted.values() if len(lineage) > depth]
+        # Only databases that agreed on every rank above stay in the running.
+        values = [(rank_key(lineage[depth]), lineage[depth]) for lineage in accepted.values()
+                  if len(lineage) > depth and [rank_key(x) for x in lineage[:depth]] == keys
+                  and informative(lineage[depth])]
         if len(values) < 2:
             break
-        label, count = Counter(values).most_common(1)[0]
+        key, count = Counter(k for k, _ in values).most_common(1)[0]
         if count < 2:
             break
-        prefixes.append(label)
+        keys.append(key)
+        prefixes.append(next(label for k, label in values if k == key))  # priority order
     if prefixes:
-        deepest = prefixes[-1]
-        agreement = sum(len(lineage) >= len(prefixes) and lineage[len(prefixes)-1] == deepest for lineage in accepted.values())
-        status = "agreement" if len({tuple(v[:len(prefixes)]) for v in accepted.values() if len(v) >= len(prefixes)}) == 1 else "partial_agreement"
+        depth = len(prefixes)
+        agreement = sum(len(v) >= depth and [rank_key(x) for x in v[:depth]] == keys for v in accepted.values())
+        status = "agreement" if agreement == len(accepted) else "partial_agreement"
         return "; ".join(prefixes), agreement, status
     primary = next(iter(accepted.values()))
     return "; ".join(primary[:-1] or primary), 1, "database_conflict"
